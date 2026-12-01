@@ -24,6 +24,8 @@ export type DocumentType =
   | "GOODS_RECEIVED_NOTE"
   | "SUPPLIER_CREDIT_NOTE"
   | "PAYMENT_PROOF"
+  | "RECEIPT"
+  | "SUPPLIER_STATEMENT"
   | "UNKNOWN";
 
 export type DocumentStatus =
@@ -59,6 +61,13 @@ export const DOCUMENT_TYPE_LABELS: Record<DocumentType, string> = {
   GOODS_RECEIVED_NOTE:  "Goods Received Note",
   SUPPLIER_CREDIT_NOTE: "Credit Note",
   PAYMENT_PROOF:        "Proof of Payment",
+  // Named for what posting it does, not for what it looks like. A till slip
+  // is evidence of a purchase and of its payment at once, and reading it as
+  // an invoice creates an unpaid liability for money already spent.
+  RECEIPT:              "Receipt (cash purchase)",
+  // Named for the refusal. A statement restates invoices already recorded,
+  // so it is reconciled and never posted.
+  SUPPLIER_STATEMENT:   "Statement (not a liability)",
   UNKNOWN:              "Not identified",
 };
 

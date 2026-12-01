@@ -29,6 +29,7 @@ const pageTitles: Record<string, string> = {
   "/payments":         "Payments",
   "/payment-reports":  "Payment Reports",
   "/reconciliation":   "Reconciliation",
+  "/reconciliation/external": "External Procurement",
   "/vehicles":        "Vehicles",
   "/fuel":            "Fuel Management",
   "/fuel-management": "Fuel Management",

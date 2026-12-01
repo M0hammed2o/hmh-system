@@ -108,6 +108,18 @@ EVIDENCE_ONLY = Destination(
     "evidence_only", "Evidence only",
     "Stored and searchable against the supplier and project. Nothing is created.",
 )
+EXPENSE_AND_SETTLED = Destination(
+    "expense_and_settled", "Cash purchase",
+    "A purchase that was paid at the till. Recorded as a supplier invoice and "
+    "its payment together, because a receipt is evidence of both at once — "
+    "booking it as an unpaid liability would have the business pay it twice.",
+)
+SUPPLIER_RECONCILIATION = Destination(
+    "supplier_reconciliation", "Supplier statement reconciliation",
+    "Compared against the invoices and payments already recorded for this "
+    "supplier. Nothing is created: every line on a statement normally restates "
+    "an invoice already on file, and posting it would double all of them.",
+)
 UNROUTED = Destination(
     "unrouted", "Not yet routed",
     "The document type is not identified, so there is no destination. Set the "
@@ -125,6 +137,8 @@ _BY_TYPE: dict[AIImportDocumentType, Destination] = {
     AIImportDocumentType.GOODS_RECEIVED_NOTE: GOODS_RECEIVED,
     AIImportDocumentType.SUPPLIER_CREDIT_NOTE: EVIDENCE_ONLY,
     AIImportDocumentType.PAYMENT_PROOF: PAYMENT_RECONCILIATION,
+    AIImportDocumentType.RECEIPT: EXPENSE_AND_SETTLED,
+    AIImportDocumentType.SUPPLIER_STATEMENT: SUPPLIER_RECONCILIATION,
     AIImportDocumentType.UNKNOWN: UNROUTED,
 }
 

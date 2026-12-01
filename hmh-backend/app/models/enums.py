@@ -538,6 +538,17 @@ class AIImportDocumentType(str, enum.Enum):
     GOODS_RECEIVED_NOTE  = "GOODS_RECEIVED_NOTE"
     SUPPLIER_CREDIT_NOTE = "SUPPLIER_CREDIT_NOTE"
     PAYMENT_PROOF        = "PAYMENT_PROOF"
+    # A till slip or cash-sale receipt. It is evidence of a purchase AND of
+    # its payment at the same moment, which no other document in this list
+    # is — and it is why a receipt must never be posted down the invoice
+    # path, where it would create a liability that was settled before it was
+    # recorded.
+    RECEIPT              = "RECEIPT"
+    # A month-end list of documents the supplier believes are outstanding.
+    # It restates invoices that are already recorded, so posting one as a
+    # liability would double every invoice on it. Its value is
+    # reconciliation: which of the lines on it this system has never seen.
+    SUPPLIER_STATEMENT   = "SUPPLIER_STATEMENT"
     UNKNOWN              = "UNKNOWN"
 
 

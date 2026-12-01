@@ -247,6 +247,42 @@ def get_invoice_proof(invoice_id: uuid.UUID, db: DbSession, current_user: Curren
         "subtotal_amount": float(invoice.subtotal_amount or 0),
         "invoice_status": invoice.status.value,
         "invoice_notes": invoice.notes,
+        # Migration 0084. A credit note's total is negative, so a client
+        # formatting this figure must read the kind first.
+        "document_kind": invoice.document_kind,
+        "credits_invoice_id": (
+            str(invoice.credits_invoice_id) if invoice.credits_invoice_id else None
+        ),
+        # The lines the supplier billed, which this screen could not show
+        # before invoices had any. Empty for every invoice captured before
+        # 0084, and that is a normal answer rather than a missing one.
+        "invoice_items": [
+            {
+                "invoice_item_id": str(i.id),
+                "line_number": i.line_number,
+                "supplier_product_code": i.supplier_product_code,
+                "description": i.description,
+                "quantity": float(i.quantity) if i.quantity is not None else None,
+                "unit": i.unit,
+                "unit_price_excl_vat": (
+                    float(i.unit_price_excl_vat) if i.unit_price_excl_vat is not None else None
+                ),
+                "vat_treatment": i.vat_treatment,
+                "vat_amount": float(i.vat_amount) if i.vat_amount is not None else None,
+                "line_total_excl_vat": (
+                    float(i.line_total_excl_vat) if i.line_total_excl_vat is not None else None
+                ),
+                "line_total_incl_vat": (
+                    float(i.line_total_incl_vat) if i.line_total_incl_vat is not None else None
+                ),
+                "line_type": i.line_type,
+                "source": i.source,
+                "extraction_confidence": (
+                    float(i.extraction_confidence) if i.extraction_confidence is not None else None
+                ),
+            }
+            for i in sorted(invoice.items, key=lambda x: x.line_number)
+        ],
 
         # Supplier
         "supplier_name": supplier.name if supplier else None,

@@ -1,16 +1,21 @@
 """Invoice service."""
 
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from typing import TYPE_CHECKING, Optional
 
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.models.invoice import Invoice
 from app.models.project import Project
 from app.schemas.invoice import InvoiceCreate, InvoiceUpdate
 from app.services import audit_service
-from app.models.enums import AuditAction
+from app.models.enums import AuditAction, RecordStatus
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from app.schemas.invoice_item import CreditNoteCreate, ExternalInvoiceCreate
 
 
 def _get_or_404(db: Session, invoice_id: uuid.UUID) -> Invoice:
@@ -154,6 +159,248 @@ def create_invoice(
         pass
 
     return invoice
+
+
+def resolve_supplier(
+    db: Session, supplier_id: Optional[uuid.UUID], supplier_name: Optional[str],
+) -> uuid.UUID:
+    """
+    Find the supplier an external invoice is from.
+
+    A name resolves against suppliers already on file, case- and
+    whitespace-insensitively. It never creates one. "Do not create duplicate
+    suppliers" is the rule, and a typed string is exactly how a second
+    "Buildit" appears beside "Build It" — after which supplier balances are
+    split across two accounts and neither is right.
+    """
+    from app.models.supplier import Supplier
+
+    if supplier_id is not None:
+        supplier = db.get(Supplier, supplier_id)
+        if supplier is None:
+            raise NotFoundError(f"Supplier {supplier_id} not found.")
+        return supplier.id
+
+    needle = (supplier_name or "").strip()
+    if not needle:
+        raise ValidationError("A supplier is required to record an invoice.")
+
+    matches = (
+        db.query(Supplier)
+        .filter(func.lower(func.trim(Supplier.name)) == needle.lower())
+        .all()
+    )
+    if len(matches) == 1:
+        return matches[0].id
+    if len(matches) > 1:
+        raise ConflictError(
+            f"{len(matches)} suppliers are named '{needle}'. Choose one by id — "
+            f"guessing which account the invoice belongs to would split the balance."
+        )
+    raise NotFoundError(
+        f"No supplier named '{needle}' is on file. Create the supplier first, so the "
+        f"invoice is recorded against one account rather than a new duplicate."
+    )
+
+
+def create_external_invoice(
+    db: Session,
+    project_id: uuid.UUID,
+    data: "ExternalInvoiceCreate",
+    captured_by_id: uuid.UUID,
+) -> dict:
+    """
+    Capture a supplier invoice for material bought outside the system.
+
+    This is the path that needs no purchase order, no material request, no
+    quotation and no requisition to exist first. `Invoice.purchase_order_id`
+    has always been nullable, so the record shape already allowed it; what
+    was missing was a way in, line items to put on it, and the search for
+    the delivery notes it covers.
+
+    Nothing fictitious is created on the way: no synthetic purchase order to
+    satisfy a workflow, no approval that nobody gave, no supplier invented
+    from a typed name. The invoice is an internal record of the real
+    document, and the document itself stays attached to it.
+    """
+    from app.schemas.invoice import InvoiceCreate
+    from app.services import invoice_item_service
+
+    supplier_id = resolve_supplier(db, data.supplier_id, data.supplier_name)
+
+    invoice = create_invoice(
+        db, project_id,
+        InvoiceCreate(
+            invoice_number=data.invoice_number,
+            supplier_id=supplier_id,
+            site_id=data.site_id,
+            purchase_order_id=data.purchase_order_id,
+            invoice_date=_as_date(data.invoice_date),
+            due_date=_as_date(data.due_date),
+            subtotal_amount=data.subtotal_amount,
+            vat_amount=data.vat_amount,
+            total_amount=data.total_amount,
+            vat_rate_used=data.vat_rate_used,
+            notes=_external_note(data),
+        ),
+        captured_by_id,
+    )
+
+    reconciliation = None
+    if data.items:
+        reconciliation = invoice_item_service.replace_items(
+            db, invoice.id, [i.model_dump() for i in data.items], captured_by_id,
+        )
+
+    # Look for the delivery notes this invoice covers now, not on a screen
+    # the user has to find afterwards. Only an unambiguous explicit
+    # cross-reference is confirmed automatically; everything else is left as
+    # a proposal for somebody to rule on.
+    proposals: list = []
+    if data.auto_match:
+        from app.services import invoice_delivery_link_service as links
+        proposals = links.propose_for_invoice(
+            db, invoice.id, actor_id=captured_by_id, auto_confirm_explicit=True,
+        )
+
+    return {
+        "invoice": invoice,
+        "reconciliation": reconciliation,
+        "proposed_links": proposals,
+    }
+
+
+def create_credit_note(
+    db: Session,
+    project_id: uuid.UUID,
+    data: "CreditNoteCreate",
+    captured_by_id: uuid.UUID,
+) -> Invoice:
+    """
+    Record a supplier credit note.
+
+    Stored as an invoice of kind CREDIT_NOTE with a negative total. That is a
+    deliberate architectural choice and the reason is arithmetic: every
+    consumer of what a supplier is owed already sums
+    `invoices.total_amount` — dashboard_service, suppliers.py, po_service,
+    procurement_analytics_service — so a negative row nets through all of
+    them at once. A separate credit_notes table would have had to be
+    subtracted in each of those places by hand, and the one that got missed
+    would overstate what is owed indefinitely.
+
+    The caller supplies a positive figure; it is stored negative here, and
+    migration 0084's ck_invoice_kind_sign enforces the sign in the database
+    as well, because this function is not the only thing that can write the
+    row.
+    """
+    project = db.get(Project, project_id)
+    if not project:
+        raise NotFoundError(f"Project {project_id} not found.")
+
+    number = data.credit_note_number.strip()
+    existing = (
+        db.query(Invoice)
+        .filter(Invoice.supplier_id == data.supplier_id, Invoice.invoice_number == number)
+        .first()
+    )
+    if existing:
+        raise ConflictError(
+            f"Document '{number}' already exists for this supplier, so no second "
+            f"credit was recorded."
+        )
+
+    credited = None
+    if data.credits_invoice_id is not None:
+        credited = db.get(Invoice, data.credits_invoice_id)
+        if credited is None:
+            raise NotFoundError(f"Invoice {data.credits_invoice_id} not found.")
+        if credited.project_id != project_id:
+            raise ValidationError(
+                "A credit note can only be applied to an invoice on the same project."
+            )
+        if credited.supplier_id != data.supplier_id:
+            raise ValidationError(
+                "A credit note can only be applied to an invoice from the same supplier."
+            )
+
+    now = datetime.now(timezone.utc)
+    credit = Invoice(
+        invoice_number=number,
+        supplier_id=data.supplier_id,
+        project_id=project_id,
+        site_id=data.site_id,
+        invoice_date=_as_date(data.credit_note_date),
+        subtotal_amount=-abs(data.subtotal_amount) if data.subtotal_amount is not None else None,
+        vat_amount=-abs(data.vat_amount) if data.vat_amount is not None else None,
+        total_amount=-abs(data.total_amount),
+        vat_rate_used=data.vat_rate_used,
+        status=RecordStatus.DRAFT,
+        document_kind="CREDIT_NOTE",
+        credits_invoice_id=data.credits_invoice_id,
+        captured_by=captured_by_id,
+        captured_at=now,
+        notes=data.reason,
+    )
+    db.add(credit)
+    db.flush()
+
+    audit_service.write_event(
+        db, AuditAction.CREATE, "supplier_credit_note", captured_by_id, credit.id,
+        after_value={
+            "credit_note_number": number,
+            "total_amount": float(credit.total_amount),
+            "credits_invoice_id": str(data.credits_invoice_id) if data.credits_invoice_id else None,
+            "supplier_id": str(data.supplier_id),
+        },
+        notes=(
+            "Supplier credit recorded as a negative invoice so it nets against the "
+            "supplier balance. No payment status was changed."
+        ),
+    )
+    db.commit()
+    db.refresh(credit)
+
+    if data.items:
+        from app.services import invoice_item_service
+        invoice_item_service.replace_items(
+            db, credit.id, [i.model_dump() for i in data.items], captured_by_id,
+        )
+        db.refresh(credit)
+
+    return credit
+
+
+def _as_date(value):
+    """Accept a date, a datetime, an ISO string, or nothing."""
+    if value in (None, ""):
+        return None
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError as exc:
+        raise ValidationError(f"'{value}' is not a date in YYYY-MM-DD form.") from exc
+
+
+def _external_note(data) -> Optional[str]:
+    """
+    Record that this invoice came in without a purchase order, and why that
+    is allowed, so a later reader does not treat the absence as a missing
+    record somebody forgot to capture.
+    """
+    parts = []
+    if getattr(data, "notes", None):
+        parts.append(data.notes.strip())
+    if getattr(data, "payment_terms", None):
+        parts.append(f"Payment terms: {data.payment_terms.strip()}")
+    if not getattr(data, "purchase_order_id", None):
+        parts.append(
+            "Captured as external procurement: bought outside the system, so there is "
+            "no purchase order, quotation or material request behind it."
+        )
+    return "\n".join(parts) or None
 
 
 def update_invoice(

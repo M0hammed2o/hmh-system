@@ -711,11 +711,20 @@ export default function InvoiceReconciliationPage() {
   return (
     <div className="space-y-5 animate-fade-in">
 
-      <div>
-        <h1 className="text-xl font-bold">Invoice Reconciliation</h1>
-        <p className="text-sm text-muted-foreground">
-          Match every invoice to its PO, delivery note, and signature before approving payment.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-bold">Invoice Reconciliation</h1>
+          <p className="text-sm text-muted-foreground">
+            Match every invoice to its PO, delivery note, and signature before approving payment.
+          </p>
+        </div>
+        {/* This screen is built around a purchase order. An invoice for
+            material bought outside the system has none, so it has nothing to
+            show for one — the shortcut goes where it does. */}
+        <a href="/reconciliation/external"
+          className="shrink-0 inline-flex items-center gap-2 rounded-md border px-3 h-9 text-sm font-medium hover:bg-muted">
+          Bought outside the system?
+        </a>
       </div>
 
       {error && (

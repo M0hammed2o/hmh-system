@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { Plus, Truck, CheckCircle2, AlertCircle, Package, Trash2, RefreshCw, ExternalLink, FileText, PenLine, Link as LinkIcon, Download, Paperclip } from "lucide-react";
+import { Plus, Truck, CheckCircle2, AlertCircle, Package, Trash2, RefreshCw, ExternalLink, FileText, PenLine, Link as LinkIcon, Link2, Download, Paperclip } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -511,10 +511,21 @@ export default function DeliveriesPage() {
         meta={`${deliveries.length} deliveries`}
         actions={
           selectedProjectId ? (
-            <Button size="sm" onClick={() => setShowRecord(true)}>
-              <Plus className="w-4 h-4" />
-              Record Delivery
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {/* A delivery note that arrived before its invoice is the
+                  ordinary case for externally bought material, so the place
+                  to go looking for the invoice is one click away. */}
+              <a href="/reconciliation/external"
+                aria-label="Match delivery notes to supplier invoices"
+                className="inline-flex items-center gap-2 rounded-md border px-3 h-9 text-sm font-medium hover:bg-muted">
+                <Link2 className="w-4 h-4" />
+                Match to invoices
+              </a>
+              <Button size="sm" onClick={() => setShowRecord(true)}>
+                <Plus className="w-4 h-4" />
+                Record Delivery
+              </Button>
+            </div>
           ) : undefined
         }
       />

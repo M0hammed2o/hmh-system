@@ -57,7 +57,9 @@ def ensure_tables():
         "ai_import_document_type_enum": (
             "'MATERIAL_REQUEST', 'QUOTATION', 'PURCHASE_ORDER', 'PRO_FORMA_INVOICE', "
             "'SUPPLIER_INVOICE', 'DELIVERY_NOTE', "
-            "'GOODS_RECEIVED_NOTE', 'SUPPLIER_CREDIT_NOTE', 'PAYMENT_PROOF', 'UNKNOWN'"
+            "'GOODS_RECEIVED_NOTE', 'SUPPLIER_CREDIT_NOTE', 'PAYMENT_PROOF', "
+            # Added by migration 0085.
+            "'RECEIPT', 'SUPPLIER_STATEMENT', 'UNKNOWN'"
         ),
         "ai_import_document_status_enum": (
             "'UPLOADED', 'QUEUED', 'PROCESSING', 'EXTRACTED', 'CLASSIFIED', 'MATCHING', "
@@ -749,6 +751,101 @@ def ensure_tables():
                     CHECK (cost_per_litre IS NULL OR cost_per_litre > 0);
                 END IF;
             END $$;
+        """))
+
+    # migration 0083: invoice-to-delivery links.
+    # create_all() builds both tables from the models, but the CHECK
+    # constraints live only in the migration — kept out of __table_args__ for
+    # the same reason as the fuel ones above — so without this the test
+    # database would accept a status, a confidence or an empty allocation that
+    # production refuses, and the tests asserting those refusals would pass
+    # against weaker rules than the real schema has.
+    with engine.begin() as conn:
+        for name, table, check in (
+            ("ck_invoice_delivery_link_status", "invoice_delivery_links",
+             "status IN ('PROPOSED', 'CONFIRMED', 'REJECTED')"),
+            ("ck_invoice_delivery_link_confidence", "invoice_delivery_links",
+             "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)"),
+            ("ck_invoice_delivery_allocation_positive", "invoice_delivery_allocations",
+             "(allocated_quantity IS NULL OR allocated_quantity > 0) "
+             "AND (allocated_amount IS NULL OR allocated_amount >= 0)"),
+            ("ck_invoice_delivery_allocation_not_empty", "invoice_delivery_allocations",
+             "allocated_quantity IS NOT NULL OR allocated_amount IS NOT NULL"),
+        ):
+            conn.execute(_t(f"""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}')
+                    THEN ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check});
+                    END IF;
+                END $$;
+            """))
+
+    # migration 0084: invoice line items and credit notes.
+    # Same reason as the 0083 block above — these CHECKs live only in the
+    # migration. Two of them are the difference between a test suite that
+    # proves a refusal and one that only proves the Python code happened to
+    # agree with it: ck_invoice_item_zero_rated_has_no_vat (a zero-rated line
+    # carrying 15% would otherwise reach a VAT return) and
+    # ck_invoice_kind_sign (a positive credit note would increase what is
+    # owed instead of reducing it).
+    with engine.begin() as conn:
+        for name, table, check in (
+            ("ck_invoice_item_vat_treatment", "invoice_items",
+             "vat_treatment IN ('STANDARD', 'ZERO_RATED', 'EXEMPT', 'NON_VATABLE')"),
+            ("ck_invoice_item_line_type", "invoice_items",
+             "line_type IN ('MATERIAL', 'TRANSPORT', 'FUEL_LEVY', 'DISCOUNT', "
+             "'ROUNDING', 'OTHER')"),
+            ("ck_invoice_item_source", "invoice_items",
+             "source IN ('MANUAL', 'AI_EXTRACTED', 'IMPORTED')"),
+            ("ck_invoice_item_quantity_positive", "invoice_items",
+             "quantity IS NULL OR quantity > 0"),
+            ("ck_invoice_item_unit_price_not_negative", "invoice_items",
+             "unit_price_excl_vat IS NULL OR unit_price_excl_vat >= 0"),
+            ("ck_invoice_item_discount_not_negative", "invoice_items",
+             "(discount_amount IS NULL OR discount_amount >= 0) AND "
+             "(discount_percent IS NULL OR (discount_percent >= 0 AND discount_percent <= 100))"),
+            ("ck_invoice_item_vat_rate_range", "invoice_items",
+             "vat_rate IS NULL OR (vat_rate >= 0 AND vat_rate <= 100)"),
+            ("ck_invoice_item_line_number_positive", "invoice_items",
+             "line_number > 0"),
+            ("ck_invoice_item_confidence_range", "invoice_items",
+             "extraction_confidence IS NULL OR "
+             "(extraction_confidence >= 0 AND extraction_confidence <= 1)"),
+            ("ck_invoice_item_zero_rated_has_no_vat", "invoice_items",
+             "vat_treatment = 'STANDARD' OR "
+             "((vat_amount IS NULL OR vat_amount = 0) AND (vat_rate IS NULL OR vat_rate = 0))"),
+            ("ck_invoice_document_kind", "invoices",
+             "document_kind IN ('TAX_INVOICE', 'CREDIT_NOTE')"),
+            ("ck_invoice_kind_sign", "invoices",
+             "(document_kind = 'TAX_INVOICE' AND total_amount >= 0) OR "
+             "(document_kind = 'CREDIT_NOTE' AND total_amount <= 0)"),
+        ):
+            conn.execute(_t(f"""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}')
+                    THEN ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check});
+                    END IF;
+                END $$;
+            """))
+        # create_all() emits a plain UNIQUE constraint from __table_args__,
+        # which treats NULLs as distinct. Production's index is NULLS NOT
+        # DISTINCT, so without this swap two header-level allocations against
+        # the same delivered line would be accepted here and refused in
+        # production — the exact double-allocation the index exists to stop.
+        conn.execute(_t("""
+            DO $$ BEGIN
+                IF EXISTS (SELECT 1 FROM pg_constraint
+                           WHERE conname = 'uq_invoice_delivery_allocation_pair'
+                             AND contype = 'u')
+                THEN ALTER TABLE invoice_delivery_allocations
+                     DROP CONSTRAINT uq_invoice_delivery_allocation_pair;
+                END IF;
+            END $$;
+        """))
+        conn.execute(_t("""
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_invoice_delivery_allocation_pair
+                ON invoice_delivery_allocations (link_id, delivery_item_id, invoice_item_id)
+                NULLS NOT DISTINCT
         """))
 
     # migration 0076: partial unique index on live AI import jobs.

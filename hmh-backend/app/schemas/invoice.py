@@ -25,6 +25,11 @@ class InvoiceRead(BaseModel):
     total_amount: float
     vat_rate_used: Optional[float] = None
     status: RecordStatus
+    # Migration 0084. 'TAX_INVOICE' or 'CREDIT_NOTE'; a credit note carries a
+    # negative total_amount, so a client formatting this must not assume the
+    # figure is positive.
+    document_kind: str = "TAX_INVOICE"
+    credits_invoice_id: Optional[uuid.UUID] = None
     captured_by: Optional[uuid.UUID] = None
     captured_at: datetime
     notes: Optional[str] = None
