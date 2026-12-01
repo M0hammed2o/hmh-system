@@ -30,6 +30,7 @@ const PaymentsPage            = lazy(() => import("@/pages/PaymentsPage"));
 const PaymentReportsPage      = lazy(() => import("@/pages/PaymentReportsPage"));
 const InvoiceReconciliationPage = lazy(() => import("@/pages/InvoiceReconciliationPage"));
 const ReconciliationPage        = lazy(() => import("@/pages/ReconciliationPage"));
+const ExternalProcurementPage   = lazy(() => import("@/pages/ExternalProcurementPage"));
 const AlertsPage              = lazy(() => import("@/pages/AlertsPage"));
 const LabourPage              = lazy(() => import("@/pages/LabourPage"));
 const GmailInboxPage          = lazy(() => import("@/pages/GmailInboxPage"));
@@ -163,6 +164,9 @@ export function AppRouter() {
             <Route path="payment-reports" element={<PaymentReportsPage />} />
             <Route path="reconciliation" element={<ReconciliationPage />} />
             <Route path="reconciliation/proof-packs" element={<InvoiceReconciliationPage />} />
+            {/* Invoices matched to delivery notes for material bought outside
+                the system, where there is no purchase order to tie them. */}
+            <Route path="reconciliation/external" element={<ExternalProcurementPage />} />
             <Route path="alerts" element={<AlertsPage />} />
             <Route path="notifications/:notificationId" element={<NotificationDeepLinkPage />} />
             <Route path="notifications/fuel-order/:orderId" element={<FuelOrderDeepLinkPage />} />

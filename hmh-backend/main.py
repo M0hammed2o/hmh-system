@@ -362,6 +362,12 @@ app.include_router(quotations_router, prefix="/api/v1")
 
 from app.api.v1.reconciliations import router as proc_reconciliations_router
 app.include_router(proc_reconciliations_router, prefix="/api/v1")
+from app.api.v1.invoice_delivery_links import (
+    project_router as invoice_delivery_project_router,
+    router as invoice_delivery_router,
+)
+app.include_router(invoice_delivery_router, prefix="/api/v1")
+app.include_router(invoice_delivery_project_router, prefix="/api/v1")
 from app.api.v1.procurement_analytics import router as procurement_analytics_router
 app.include_router(procurement_analytics_router, prefix="/api/v1")
 

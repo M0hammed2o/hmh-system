@@ -751,6 +751,33 @@ def ensure_tables():
             END $$;
         """))
 
+    # migration 0083: invoice-to-delivery links.
+    # create_all() builds both tables from the models, but the CHECK
+    # constraints live only in the migration — kept out of __table_args__ for
+    # the same reason as the fuel ones above — so without this the test
+    # database would accept a status, a confidence or an empty allocation that
+    # production refuses, and the tests asserting those refusals would pass
+    # against weaker rules than the real schema has.
+    with engine.begin() as conn:
+        for name, table, check in (
+            ("ck_invoice_delivery_link_status", "invoice_delivery_links",
+             "status IN ('PROPOSED', 'CONFIRMED', 'REJECTED')"),
+            ("ck_invoice_delivery_link_confidence", "invoice_delivery_links",
+             "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)"),
+            ("ck_invoice_delivery_allocation_positive", "invoice_delivery_allocations",
+             "(allocated_quantity IS NULL OR allocated_quantity > 0) "
+             "AND (allocated_amount IS NULL OR allocated_amount >= 0)"),
+            ("ck_invoice_delivery_allocation_not_empty", "invoice_delivery_allocations",
+             "allocated_quantity IS NOT NULL OR allocated_amount IS NOT NULL"),
+        ):
+            conn.execute(_t(f"""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}')
+                    THEN ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check});
+                    END IF;
+                END $$;
+            """))
+
     # migration 0076: partial unique index on live AI import jobs.
     # create_all() cannot express a WHERE-filtered unique index, so add it
     # here; without it the duplicate-concurrent-job guard is untested.

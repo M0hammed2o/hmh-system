@@ -2,7 +2,8 @@ import { NavLink, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, Users, FolderKanban, FileSpreadsheet,
   ShoppingCart, Truck, Package, CreditCard, Bell, Settings, LogOut, HardHat,
-  Droplet, Building2, Car, FileCheck2, Smartphone, Mail, Clock, Flag, Warehouse, BarChart2, ClipboardList, Receipt, GitMerge, Wrench,
+  Droplet, Building2, Car, FileCheck2, Smartphone, Mail, Clock, Flag, Warehouse, BarChart2, ClipboardList, Receipt, GitMerge,
+  Link2, Wrench,
   FileText, GitBranch, CalendarCheck, AlertTriangle, ScanLine,
 } from "lucide-react";
 import { HMHLogo } from "@/components/HMHLogo";
@@ -33,6 +34,7 @@ const navGroups = [
       { title: "Companies",            path: "/companies",             icon: Building2 },
       { title: "Deliveries",           path: "/deliveries",            icon: Truck },
       { title: "Reconciliation",       path: "/reconciliation",        icon: GitMerge },
+      { title: "External Procurement", path: "/reconciliation/external", icon: Link2 },
       { title: "Procurement Analytics",path: "/procurement-analytics", icon: BarChart2 },
       { title: "Gmail Inbox",          path: "/gmail-inbox",           icon: Mail },
       { title: "Bypass Orders",        path: "/ai-document-import",    icon: ScanLine },
