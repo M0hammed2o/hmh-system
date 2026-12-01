@@ -247,3 +247,65 @@ def suggested_matches(project_id: uuid.UUID, db: DbSession, current_user: Curren
     """The review queue: everything proposed that nobody has ruled on."""
     _access(db, current_user, project_id)
     return ApiSuccess(data=[_decorate(db, l) for l in svc.pending_proposals(db, project_id)])
+
+
+# ── Line-to-line ──────────────────────────────────────────────────────────────
+
+@router.get("/links/{link_id}/suggested-lines", response_model=ApiSuccess[dict],
+            dependencies=[ALL_ROLES])
+def suggested_lines(link_id: uuid.UUID, db: DbSession, current_user: CurrentUser):
+    """
+    Which invoice line pays for which delivered line.
+
+    A GET: nothing is written. The result is a suggestion to feed back to
+    the allocations endpoint, and the quantities in it are already capped at
+    what was delivered and what is still unclaimed, so a reviewer who
+    accepts it as-is cannot create an over-allocation.
+    """
+    link = db.get(InvoiceDeliveryLink, link_id)
+    if link is None:
+        return ApiSuccess(data={"link_id": str(link_id), "suggestions": []},
+                          message="Link not found.")
+    _access(db, current_user, link.project_id)
+    result = svc.suggest_line_allocations(db, link_id)
+    return ApiSuccess(data=result, message=result["message"])
+
+
+# ── Project-wide ──────────────────────────────────────────────────────────────
+
+@project_router.get("/material-position", response_model=ApiSuccess[dict],
+                    dependencies=[ALL_ROLES])
+def material_position(project_id: uuid.UUID, db: DbSession, current_user: CurrentUser):
+    """
+    Per material: invoiced, delivered, reconciled, returned, and outstanding
+    on both sides.
+
+    Built from line items on both sides rather than document totals, because
+    "how much cement is still owed to us" cannot be answered from totals.
+    """
+    _access(db, current_user, project_id)
+    result = svc.material_position(db, project_id)
+    return ApiSuccess(
+        data=result,
+        message=(
+            f"{result['material_count']} material(s); "
+            f"{result['with_outstanding_delivery']} with material owed to us and "
+            f"{result['with_outstanding_invoicing']} received but not yet billed."
+        ),
+    )
+
+
+@project_router.post("/rematch", response_model=ApiSuccess[dict],
+                     dependencies=[OFFICE_AND_ABOVE])
+def rematch(project_id: uuid.UUID, db: DbSession, current_user: CurrentUser):
+    """
+    Re-run the matcher over everything still unmatched in this project.
+
+    Runs automatically when a document is imported; this is the manual
+    trigger for a backlog captured before the feature existed. Idempotent:
+    a second run proposes nothing new, because a pair somebody has already
+    confirmed or rejected is never raised again.
+    """
+    _access(db, current_user, project_id)
+    result = svc.rematch_project(db, project_id, current_user.id)
+    return ApiSuccess(data=result, message=result["message"])

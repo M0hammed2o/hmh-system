@@ -48,6 +48,7 @@ from app.models.provisional_charge import ProvisionalCharge
 from app.models.quotation import Quotation
 from app.models.procurement_reconciliation import ProcurementReconciliation
 from app.models.invoice_delivery_link import InvoiceDeliveryAllocation, InvoiceDeliveryLink
+from app.models.invoice_item import InvoiceItem
 from app.models.work_done import SubcontractorWorkDone
 from app.models.warehouse_transfer import WarehouseTransferRequest, WarehouseTransferVote
 from app.models.progress_claim import MunicipalityProgressClaim, ProgressClaimLine, ProgressClaimEvidence
@@ -146,6 +147,7 @@ __all__ = [
     "Quotation",
     "ProcurementReconciliation",
     "InvoiceDeliveryLink",
+    "InvoiceItem",
     "InvoiceDeliveryAllocation",
     "SubcontractorWorkDone",
     "WorkshopCategory",

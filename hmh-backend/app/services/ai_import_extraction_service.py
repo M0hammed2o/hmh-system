@@ -765,6 +765,23 @@ _DECISIVE_MARKERS: tuple[tuple[str, AIImportDocumentType, float], ...] = (
     ("material requisition", AIImportDocumentType.MATERIAL_REQUEST, 0.8),
     ("proof of payment", AIImportDocumentType.PAYMENT_PROOF, 0.85),
     ("remittance advice", AIImportDocumentType.PAYMENT_PROOF, 0.85),
+    # A statement before anything else that could be read off it. A statement
+    # lists invoice numbers, dates and totals, so almost every invoice marker
+    # appears on one — and reading it as an invoice doubles every line it
+    # names. "statement of account" is the standard heading; "age analysis"
+    # and the ageing buckets are what no invoice ever carries.
+    ("statement of account", AIImportDocumentType.SUPPLIER_STATEMENT, 0.9),
+    ("age analysis", AIImportDocumentType.SUPPLIER_STATEMENT, 0.85),
+    ("ageing analysis", AIImportDocumentType.SUPPLIER_STATEMENT, 0.85),
+    ("120 days", AIImportDocumentType.SUPPLIER_STATEMENT, 0.7),
+    # A till slip. "cash sale" and "tax invoice / receipt" both appear on
+    # them, and both must beat the bare "tax invoice" marker below: a cash
+    # sale posted as an invoice becomes an unpaid liability for money that
+    # already left the account.
+    ("cash sale", AIImportDocumentType.RECEIPT, 0.85),
+    ("cash receipt", AIImportDocumentType.RECEIPT, 0.85),
+    ("till slip", AIImportDocumentType.RECEIPT, 0.9),
+    ("invoice / receipt", AIImportDocumentType.RECEIPT, 0.8),
     # A tax invoice is the liability. Only decisive once the phrases above
     # have had their turn, which is the whole point of the ordering.
     ("tax invoice", AIImportDocumentType.SUPPLIER_INVOICE, 0.8),
@@ -870,6 +887,15 @@ def _classify_from_text(text: str) -> tuple[AIImportDocumentType, float]:
     # "quote no", "quote number" and the bare word appear on quotations whose
     # heading did not survive the scan.
     add(AIImportDocumentType.QUOTATION, "quote no", "quote number", "quotation number", "valid for")
+    # Statement vocabulary: a running balance and ageing buckets, neither of
+    # which appears on a single-transaction document.
+    add(AIImportDocumentType.SUPPLIER_STATEMENT,
+        "opening balance", "closing balance", "balance brought forward",
+        "amount overdue", "current 30", "60 days", "90 days")
+    # Till-slip vocabulary. "change due" is the decisive one — only a till
+    # prints it.
+    add(AIImportDocumentType.RECEIPT,
+        "change due", "tendered", "cash tendered", "card payment", "till ")
 
     if not scores:
         return AIImportDocumentType.UNKNOWN, 0.0

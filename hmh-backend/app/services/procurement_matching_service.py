@@ -447,6 +447,32 @@ def build_proof_pack(invoice_id: uuid.UUID, db: Session) -> dict:
             "subtotal":       float(invoice.subtotal_amount or 0),
             "status":         invoice.status.value if invoice.status else None,
             "notes":          invoice.notes,
+            "document_kind":  invoice.document_kind,
+            # The lines the supplier billed (migration 0084). A proof pack
+            # whose invoice side was a single total could never show what
+            # the money was for; this is the side of the comparison that was
+            # missing. Empty for an invoice captured before line items
+            # existed, which is the honest answer for one.
+            "items": [
+                {
+                    "line_number":         i.line_number,
+                    "code":                i.supplier_product_code,
+                    "description":         i.description,
+                    "quantity":            float(i.quantity) if i.quantity is not None else None,
+                    "unit":                i.unit,
+                    "unit_price_excl_vat": (
+                        float(i.unit_price_excl_vat)
+                        if i.unit_price_excl_vat is not None else None
+                    ),
+                    "line_total_excl_vat": (
+                        float(i.line_total_excl_vat)
+                        if i.line_total_excl_vat is not None else None
+                    ),
+                    "vat_treatment":       i.vat_treatment,
+                    "line_type":           i.line_type,
+                }
+                for i in sorted(invoice.items, key=lambda x: x.line_number)
+            ],
         },
         "supplier": {
             "name":       supplier.name if supplier else None,

@@ -52,7 +52,9 @@ from sqlalchemy.orm import Session
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.models.delivery import Delivery, DeliveryItem
 from app.models.enums import AuditAction
+from app.core.logging_config import get_logger
 from app.models.invoice import Invoice
+from app.models.invoice_item import DELIVERABLE_LINE_TYPES, InvoiceItem
 from app.models.invoice_delivery_link import (
     LINK_CONFIRMED, LINK_PROPOSED, LINK_REJECTED,
     InvoiceDeliveryAllocation, InvoiceDeliveryLink,
@@ -62,6 +64,8 @@ from app.services import audit_service
 # comparisons the import pipeline already uses, and two slightly different
 # notions of "the same document number" would be worse than one shared one.
 from app.services.ai_import_matching_service import _normalise, _ref_key, _similarity
+
+logger = get_logger(__name__)
 
 ENTITY = "INVOICE_DELIVERY_LINK"
 
@@ -646,20 +650,181 @@ def _confirmed_allocated_quantity(
     return float(sum(Decimal(str(q)) for (q,) in rows.all() if q is not None))
 
 
+def _confirmed_invoiced_quantity(
+    db: Session, invoice_item_id: uuid.UUID, *, excluding_link_id: Optional[uuid.UUID] = None,
+) -> float:
+    """
+    How much of this invoiced line is already accounted for by delivered lines.
+
+    The mirror of _confirmed_allocated_quantity. Both sides need the check:
+    without this one, a single invoiced line of 50 bags could be matched
+    against three separate delivery notes of 50 bags each and the system
+    would report 150 bags reconciled against an invoice that billed 50.
+    """
+    rows = (
+        db.query(InvoiceDeliveryAllocation.allocated_quantity)
+        .join(InvoiceDeliveryLink, InvoiceDeliveryLink.id == InvoiceDeliveryAllocation.link_id)
+        .filter(
+            InvoiceDeliveryAllocation.invoice_item_id == invoice_item_id,
+            InvoiceDeliveryLink.status == LINK_CONFIRMED,
+        )
+    )
+    if excluding_link_id:
+        rows = rows.filter(InvoiceDeliveryAllocation.link_id != excluding_link_id)
+    return float(sum(Decimal(str(q)) for (q,) in rows.all() if q is not None))
+
+
+# ── Units ─────────────────────────────────────────────────────────────────────
+
+# Supplier invoices and delivery notes routinely measure the same material
+# differently: an invoice bills 1 pallet, the delivery note records 50 bags.
+# Only conversions that are definitional go in here. A "bag" is not a fixed
+# weight across materials — a bag of cement is 50kg and a bag of lime is
+# 25kg — so bags never convert to kilograms here, because getting that wrong
+# silently restates a delivered quantity.
+_UNIT_ALIASES: dict[str, str] = {
+    "ea": "each", "each": "each", "unit": "each", "units": "each", "no": "each",
+    "no.": "each", "pc": "each", "pcs": "each", "piece": "each", "pieces": "each",
+    "kg": "kg", "kgs": "kg", "kilogram": "kg", "kilograms": "kg",
+    "t": "tonne", "ton": "tonne", "tons": "tonne", "tonne": "tonne", "tonnes": "tonne",
+    "mt": "tonne",
+    "g": "g", "gram": "g", "grams": "g",
+    "l": "litre", "lt": "litre", "ltr": "litre", "litre": "litre", "litres": "litre",
+    "liter": "litre", "liters": "litre",
+    "ml": "ml",
+    "m": "m", "mtr": "m", "metre": "m", "metres": "m", "meter": "m", "meters": "m",
+    "mm": "mm", "cm": "cm", "km": "km",
+    "m2": "m2", "sqm": "m2", "m²": "m2",
+    "m3": "m3", "cum": "m3", "m³": "m3",
+    "bag": "bag", "bags": "bag",
+    "roll": "roll", "rolls": "roll",
+    "sheet": "sheet", "sheets": "sheet",
+    "box": "box", "boxes": "box",
+    "pack": "pack", "packs": "pack",
+    "pallet": "pallet", "pallets": "pallet",
+}
+
+# Multipliers to a canonical unit within one dimension only.
+_UNIT_FACTORS: dict[str, tuple[str, Decimal]] = {
+    "kg": ("mass", Decimal("1")),
+    "g": ("mass", Decimal("0.001")),
+    "tonne": ("mass", Decimal("1000")),
+    "litre": ("volume_l", Decimal("1")),
+    "ml": ("volume_l", Decimal("0.001")),
+    "m": ("length", Decimal("1")),
+    "mm": ("length", Decimal("0.001")),
+    "cm": ("length", Decimal("0.01")),
+    "km": ("length", Decimal("1000")),
+    "m2": ("area", Decimal("1")),
+    "m3": ("volume_m3", Decimal("1")),
+    "each": ("count", Decimal("1")),
+}
+
+
+def canonical_unit(unit: Optional[str]) -> Optional[str]:
+    if not unit:
+        return None
+    return _UNIT_ALIASES.get(unit.strip().lower().rstrip("."), unit.strip().lower())
+
+
+def convert_quantity(
+    quantity: Optional[float], from_unit: Optional[str], to_unit: Optional[str],
+) -> tuple[Optional[float], str]:
+    """
+    Express `quantity` in `to_unit`.
+
+    Returns (value, basis). `basis` says what happened, and is reported to
+    the user rather than hidden: "same unit", "converted", "assumed
+    comparable" when neither side states a unit, or "incomparable" when the
+    two units are not the same dimension. An incomparable pair returns None
+    rather than a number — a converted figure nobody can justify is worse
+    than no figure, because it will be believed.
+    """
+    if quantity is None:
+        return None, "no quantity"
+    source = canonical_unit(from_unit)
+    target = canonical_unit(to_unit)
+    if source == target:
+        return quantity, "same unit"
+    if source is None or target is None:
+        # One side did not say. Common on handwritten delivery notes, and the
+        # quantities are nearly always in the same unit, but that is an
+        # assumption and is labelled as one.
+        return quantity, "assumed comparable (one side states no unit)"
+    src = _UNIT_FACTORS.get(source)
+    dst = _UNIT_FACTORS.get(target)
+    if src and dst and src[0] == dst[0]:
+        value = (Decimal(str(quantity)) * src[1] / dst[1]).quantize(Decimal("0.001"))
+        return float(value), f"converted {source} to {target}"
+    return None, f"{source} and {target} are not comparable"
+
+
+# ── Allocation ────────────────────────────────────────────────────────────────
+
+def _lock_allocation_scope(
+    db: Session, link: InvoiceDeliveryLink, delivery_item_ids: list[uuid.UUID],
+) -> None:
+    """
+    Serialise concurrent allocation of the same delivered lines.
+
+    Without this, two requests allocating against one delivered line both
+    read the same "already claimed" figure, both find room, and both commit
+    — the over-allocation check passes twice and the line ends up billed
+    twice. The unique index cannot catch it, because the two allocations are
+    on different links.
+
+    Locks the link row first and then the delivered lines in id order. A
+    fixed order is what stops two concurrent requests holding half of each
+    other's locks.
+
+    SELECT ... FOR UPDATE is PostgreSQL-specific and this system is
+    PostgreSQL-only, but the dialect is checked rather than assumed: on
+    SQLite the clause raises at compile time, and an exception here would
+    turn a lock that is only an optimisation into a failed allocation. The
+    over-allocation checks themselves do not depend on this function
+    succeeding — without it they still run, just without serialisation
+    against a simultaneous request.
+    """
+    if db.bind is None or db.bind.dialect.name != "postgresql":
+        return
+    try:
+        db.query(InvoiceDeliveryLink).filter(
+            InvoiceDeliveryLink.id == link.id,
+        ).with_for_update().all()
+        if delivery_item_ids:
+            db.query(DeliveryItem).filter(
+                DeliveryItem.id.in_(sorted(delivery_item_ids, key=str)),
+            ).order_by(DeliveryItem.id).with_for_update().all()
+    except Exception:  # noqa: BLE001 - locking is an optimisation, not the check
+        logger.warning(
+            "invoice_delivery allocation could not take a row lock; the "
+            "over-allocation check still ran but was not serialised.",
+        )
+
+
 def set_allocations(
     db: Session, link_id: uuid.UUID, allocations: list[dict], actor_id: uuid.UUID,
 ) -> InvoiceDeliveryLink:
     """
     Say which delivered lines this invoice covers, and how much of each.
 
+    An allocation may name an invoice line as well as a delivered line. With
+    `invoice_item_id` set it is a line-to-line reconciliation, and both sides
+    are checked for over-allocation; without it, it is an allocation of the
+    invoice as a whole against a delivered line, which is the only thing
+    migration 0083 could express and is still the right record for a
+    historical invoice that has no lines.
+
     Replaces the link's allocations outright rather than merging: the caller
     sends the state it wants, and a line left out is a line deliberately
     removed. Merging would make "clear this allocation" impossible to express.
 
-    Over-allocation is refused. Letting two invoices each claim the same
-    delivered quantity is how the same purchase gets into project cost twice,
-    and the invoice total is already counted in full against the project — so
-    the refusal names both figures rather than rounding the problem away.
+    Over-allocation is refused on both sides. Letting two invoices each claim
+    the same delivered quantity is how the same purchase gets into project
+    cost twice; letting one invoiced line be satisfied by two full deliveries
+    is how the system comes to believe 100 bags arrived against an invoice
+    for 50. The refusal names both figures rather than rounding the problem
+    away.
     """
     link = _get_link(db, link_id)
     if link.status == LINK_REJECTED:
@@ -672,6 +837,12 @@ def set_allocations(
         item.id: item for item in
         db.query(DeliveryItem).filter(DeliveryItem.delivery_id == link.delivery_id).all()
     }
+    invoice_lines = {
+        item.id: item for item in
+        db.query(InvoiceItem).filter(InvoiceItem.invoice_id == link.invoice_id).all()
+    }
+
+    _lock_allocation_scope(db, link, list(lines.keys()))
 
     prepared = []
     for raw in allocations:
@@ -685,6 +856,26 @@ def set_allocations(
                 "One of the allocated lines is not on this delivery note. An invoice can "
                 "only be allocated against the lines of the delivery it is linked to."
             )
+
+        invoice_item_id = raw.get("invoice_item_id")
+        invoice_item = None
+        if invoice_item_id is not None:
+            invoice_item_id = uuid.UUID(str(invoice_item_id))
+            invoice_item = invoice_lines.get(invoice_item_id)
+            if invoice_item is None:
+                raise ValidationError(
+                    "One of the allocated invoice lines is not on this invoice. A line "
+                    "can only be reconciled against the invoice it is linked to."
+                )
+            if invoice_item.line_type not in DELIVERABLE_LINE_TYPES:
+                raise ValidationError(
+                    f"\"{invoice_item.description}\" is a "
+                    f"{invoice_item.line_type.replace('_', ' ').lower()} charge, not "
+                    f"material. Nobody delivers one, so it cannot be reconciled against "
+                    f"a delivery note — matching it would count a charge as goods "
+                    f"received."
+                )
+
         quantity = raw.get("allocated_quantity")
         amount = raw.get("allocated_amount")
         if quantity is None and amount is None:
@@ -708,6 +899,27 @@ def set_allocations(
                     f"invoices already account for {claimed_elsewhere:g}. Allocating a "
                     f"further {quantity:g} would bill more than was ever received."
                 )
+            # The invoice side of the same question.
+            if invoice_item is not None and invoice_item.quantity is not None:
+                invoiced, basis = convert_quantity(
+                    float(invoice_item.quantity), invoice_item.unit, item.unit,
+                )
+                if invoiced is None:
+                    raise ValidationError(
+                        f"\"{invoice_item.description}\" is invoiced in "
+                        f"{invoice_item.unit or 'no stated unit'} and delivered in "
+                        f"{item.unit or 'no stated unit'} — {basis}. Allocate an amount "
+                        f"rather than a quantity, or correct one of the units."
+                    )
+                already = _confirmed_invoiced_quantity(
+                    db, invoice_item_id, excluding_link_id=link.id)
+                if link.status == LINK_CONFIRMED and quantity + already > invoiced + 1e-6:
+                    raise ValidationError(
+                        f"\"{invoice_item.description}\" was invoiced for {invoiced:g} "
+                        f"{canonical_unit(item.unit) or 'units'}, and deliveries already "
+                        f"account for {already:g}. Allocating a further {quantity:g} would "
+                        f"reconcile more than was invoiced."
+                    )
         if amount is not None:
             amount = float(amount)
             if amount < 0:
@@ -715,18 +927,41 @@ def set_allocations(
                     f"The allocated amount for \"{item.description}\" is negative. "
                     f"A credit belongs on a credit note, not on an allocation."
                 )
-        prepared.append({"delivery_item_id": item_id, "allocated_quantity": quantity,
+        prepared.append({"delivery_item_id": item_id, "invoice_item_id": invoice_item_id,
+                         "allocated_quantity": quantity,
                          "allocated_amount": amount, "notes": raw.get("notes")})
 
-    seen = [p["delivery_item_id"] for p in prepared]
+    seen = [(p["delivery_item_id"], p["invoice_item_id"]) for p in prepared]
     if len(seen) != len(set(seen)):
         raise ValidationError(
-            "The same delivered line appears twice in this allocation. Combine them into "
-            "one line rather than sending two."
+            "The same delivered line appears twice against the same invoice line in this "
+            "allocation. Combine them into one row rather than sending two."
         )
+    # Within one request the per-row check above compares against what is
+    # already committed, so a request that splits 60 across two rows of 30
+    # against a line of 50 would pass both. Totalling the request closes that.
+    for target_id, item in lines.items():
+        requested = sum(
+            p["allocated_quantity"] or 0 for p in prepared
+            if p["delivery_item_id"] == target_id
+        )
+        if not requested:
+            continue
+        received = float(item.quantity_received or 0)
+        claimed_elsewhere = _confirmed_allocated_quantity(
+            db, target_id, excluding_link_id=link.id)
+        if link.status == LINK_CONFIRMED and requested + claimed_elsewhere > received + 1e-6:
+            raise ValidationError(
+                f"This allocation claims {requested:g} of \"{item.description}\" across "
+                f"several invoice lines, and {received:g} was delivered"
+                + (f" with {claimed_elsewhere:g} already accounted for elsewhere"
+                   if claimed_elsewhere else "")
+                + ". Reduce the allocation to what actually arrived."
+            )
 
     before = [
         {"delivery_item_id": str(a.delivery_item_id),
+         "invoice_item_id": str(a.invoice_item_id) if a.invoice_item_id else None,
          "allocated_quantity": _f(a.allocated_quantity),
          "allocated_amount": _f(a.allocated_amount)}
         for a in db.query(InvoiceDeliveryAllocation).filter(
@@ -743,12 +978,157 @@ def set_allocations(
         before_value={"allocations": before},
         after_value={"allocations": [
             {"delivery_item_id": str(r["delivery_item_id"]),
+             "invoice_item_id": str(r["invoice_item_id"]) if r["invoice_item_id"] else None,
              "allocated_quantity": r["allocated_quantity"],
              "allocated_amount": r["allocated_amount"]} for r in prepared]},
         notes="Line allocation set.",
     )
     db.commit(); db.refresh(link)
     return link
+
+
+# ── Line-to-line suggestion ───────────────────────────────────────────────────
+
+# How good a description match has to be before the two lines are suggested
+# as the same material. Below this the pair is left out entirely rather than
+# shown as a weak guess: a wrong line suggestion is accepted faster than it
+# is checked, and it moves real money.
+LINE_MATCH_THRESHOLD = 0.55
+
+
+def suggest_line_allocations(db: Session, link_id: uuid.UUID) -> dict:
+    """
+    Propose which invoice line pays for which delivered line.
+
+    Greedy on description similarity, strongest pair first, each line used
+    once. Not an optimal assignment, deliberately: an optimal solver would
+    pair two mediocre matches to improve a total score, which reads as
+    arbitrary to the person checking it, and this list exists to be checked.
+
+    Quantity is reported, never used to force a pairing — a partial delivery
+    is exactly the case where the quantities differ and the lines still
+    belong together. Price is reported the same way, because a price
+    discrepancy is a finding, not a reason to deny the match.
+
+    Nothing is written. The result is a suggestion for set_allocations.
+    """
+    link = _get_link(db, link_id)
+    invoice_lines = [
+        i for i in db.query(InvoiceItem).filter(
+            InvoiceItem.invoice_id == link.invoice_id,
+        ).order_by(InvoiceItem.line_number).all()
+        if i.line_type in DELIVERABLE_LINE_TYPES
+    ]
+    delivered = db.query(DeliveryItem).filter(
+        DeliveryItem.delivery_id == link.delivery_id,
+    ).all()
+
+    if not invoice_lines:
+        return {
+            "link_id": str(link_id), "suggestions": [],
+            "unmatched_invoice_lines": [], "unmatched_delivery_lines": [
+                {"delivery_item_id": str(d.id), "description": d.description} for d in delivered
+            ],
+            "message": (
+                "This invoice has no material line items, so there is nothing to match "
+                "line by line. Capture its lines first, or allocate against the invoice "
+                "as a whole."
+            ),
+        }
+
+    scored: list[tuple[float, object, object]] = []
+    for inv in invoice_lines:
+        inv_text = _normalise(inv.normalised_description or inv.description)
+        for dlv in delivered:
+            similarity = _similarity(inv_text, _normalise(dlv.description))
+            # A shared supplier product code is a stronger statement than any
+            # description comparison: it is the supplier's own identifier for
+            # the same thing on both of their own documents.
+            if inv.supplier_product_code and dlv.description:
+                if _normalise(inv.supplier_product_code) in _normalise(dlv.description):
+                    similarity = max(similarity, 0.95)
+            if similarity >= LINE_MATCH_THRESHOLD:
+                scored.append((similarity, inv, dlv))
+
+    scored.sort(key=lambda row: -row[0])
+    used_invoice: set = set()
+    used_delivery: set = set()
+    suggestions = []
+    for similarity, inv, dlv in scored:
+        if inv.id in used_invoice or dlv.id in used_delivery:
+            continue
+        used_invoice.add(inv.id)
+        used_delivery.add(dlv.id)
+
+        received = float(dlv.quantity_received or 0)
+        invoiced, basis = convert_quantity(
+            float(inv.quantity) if inv.quantity is not None else None, inv.unit, dlv.unit,
+        )
+        already = _confirmed_allocated_quantity(db, dlv.id, excluding_link_id=link.id)
+        room = max(0.0, received - already)
+        # Allocate the lesser of what was invoiced and what is still
+        # unclaimed on the delivered line. Suggesting more than either would
+        # be a proposal the system itself refuses on save.
+        suggested = room if invoiced is None else min(invoiced, room)
+
+        notes = []
+        if invoiced is not None and abs(invoiced - received) > 1e-6:
+            notes.append(
+                f"Invoiced {invoiced:g} against {received:g} delivered"
+                + (f" ({basis})" if basis not in ("same unit", "no quantity") else "")
+                + "."
+            )
+        elif basis.startswith("assumed"):
+            notes.append(basis.capitalize() + ".")
+        if already:
+            notes.append(f"{already:g} already allocated to other invoices.")
+        unit_price = float(inv.unit_price_excl_vat) if inv.unit_price_excl_vat is not None else None
+        if unit_price is not None and dlv.purchase_order_item_id:
+            from app.models.purchase_order import PurchaseOrderItem
+            po_item = db.get(PurchaseOrderItem, dlv.purchase_order_item_id)
+            # PurchaseOrderItem's price field is `rate`, not `unit_price`.
+            if po_item is not None and po_item.rate is not None:
+                ordered = float(po_item.rate)
+                if ordered > 0 and abs(ordered - unit_price) / ordered > 0.01:
+                    notes.append(
+                        f"Invoiced at {unit_price:g} against {ordered:g} on the order."
+                    )
+
+        suggestions.append({
+            "invoice_item_id": str(inv.id),
+            "invoice_description": inv.description,
+            "invoice_quantity": _f(inv.quantity),
+            "invoice_unit": inv.unit,
+            "delivery_item_id": str(dlv.id),
+            "delivery_description": dlv.description,
+            "delivery_quantity": received,
+            "delivery_unit": dlv.unit,
+            "similarity": round(similarity, 3),
+            "suggested_quantity": round(suggested, 3) if suggested else None,
+            "unit_basis": basis,
+            "notes": " ".join(notes) or None,
+        })
+
+    return {
+        "link_id": str(link_id),
+        "suggestions": suggestions,
+        "unmatched_invoice_lines": [
+            {"invoice_item_id": str(i.id), "description": i.description,
+             "quantity": _f(i.quantity), "unit": i.unit}
+            for i in invoice_lines if i.id not in used_invoice
+        ],
+        "unmatched_delivery_lines": [
+            {"delivery_item_id": str(d.id), "description": d.description,
+             "quantity_received": float(d.quantity_received or 0), "unit": d.unit}
+            for d in delivered if d.id not in used_delivery
+        ],
+        "message": (
+            f"{len(suggestions)} line pair(s) suggested."
+            if suggestions else
+            "No invoice line resembles any delivered line closely enough to suggest a "
+            "pairing. Match them by hand if they do belong together."
+        ),
+    }
 
 
 # ── Derived state ─────────────────────────────────────────────────────────────
@@ -827,7 +1207,16 @@ def delivery_reconciliation(db: Session, delivery_id: uuid.UUID) -> dict:
 
 
 def invoice_reconciliation(db: Session, invoice_id: uuid.UUID) -> dict:
-    """What delivery evidence stands behind this invoice."""
+    """
+    What delivery evidence stands behind this invoice.
+
+    Once the invoice has line items the answer is per line, which is the
+    only form in which "FULLY_DELIVERED" means anything: a document-level
+    link told you the two papers are related, not that everything billed
+    arrived. An invoice with no lines still answers at document level,
+    exactly as it did before migration 0084, because that is all a
+    header-only invoice can support.
+    """
     invoice = db.get(Invoice, invoice_id)
     if invoice is None:
         raise NotFoundError("Invoice not found.")
@@ -840,8 +1229,56 @@ def invoice_reconciliation(db: Session, invoice_id: uuid.UUID) -> dict:
         InvoiceDeliveryLink.status == LINK_CONFIRMED,
     ).count()
 
-    if not confirmed:
+    material_lines = [
+        i for i in db.query(InvoiceItem).filter(
+            InvoiceItem.invoice_id == invoice_id,
+        ).order_by(InvoiceItem.line_number).all()
+        if i.line_type in DELIVERABLE_LINE_TYPES
+    ]
+
+    lines: list[dict] = []
+    fully = partly = over = 0
+    for item in material_lines:
+        delivered = _confirmed_invoiced_quantity(db, item.id)
+        invoiced = float(item.quantity) if item.quantity is not None else None
+        if invoiced is None:
+            # A line billed as a lump sum with no quantity. Whether it
+            # arrived is a yes/no on the allocation, not a comparison.
+            state = "RECONCILED" if delivered or _has_amount_allocation(db, item.id) else "NOT_RECONCILED"
+            if state == "RECONCILED":
+                fully += 1
+        elif delivered > invoiced + 1e-6:
+            state, over = "OVER_DELIVERED", over + 1
+        elif delivered >= invoiced - 1e-6:
+            state, fully = "FULLY_DELIVERED", fully + 1
+        elif delivered > 0:
+            state, partly = "PARTIALLY_DELIVERED", partly + 1
+        else:
+            state = "NOT_DELIVERED"
+        lines.append({
+            "invoice_item_id": str(item.id),
+            "description": item.description,
+            "quantity_invoiced": invoiced,
+            "unit": item.unit,
+            "quantity_delivered": delivered,
+            "outstanding_quantity": (
+                None if invoiced is None else round(max(0.0, invoiced - delivered), 3)
+            ),
+            "state": state,
+        })
+
+    if over:
+        state = DISCREPANCY_DETECTED
+    elif not confirmed:
         state = RECONCILIATION_REQUIRED if proposed else AWAITING_DELIVERY_NOTE
+    elif material_lines:
+        if fully == len(material_lines):
+            state = FULLY_DELIVERED
+        elif fully or partly:
+            state = PARTIALLY_DELIVERED
+        else:
+            # Linked, but not one billed line has been accounted for yet.
+            state = RECONCILIATION_REQUIRED
     elif allocated:
         state = FULLY_DELIVERED
     else:
@@ -850,7 +1287,20 @@ def invoice_reconciliation(db: Session, invoice_id: uuid.UUID) -> dict:
         "invoice_id": str(invoice_id), "state": state,
         "confirmed_links": confirmed, "proposed_links": proposed,
         "allocated_lines": allocated,
+        "invoice_lines": lines,
+        "document_kind": invoice.document_kind,
     }
+
+
+def _has_amount_allocation(db: Session, invoice_item_id: uuid.UUID) -> bool:
+    """Whether a confirmed allocation records money against this invoice line."""
+    return db.query(InvoiceDeliveryAllocation).join(
+        InvoiceDeliveryLink, InvoiceDeliveryLink.id == InvoiceDeliveryAllocation.link_id,
+    ).filter(
+        InvoiceDeliveryAllocation.invoice_item_id == invoice_item_id,
+        InvoiceDeliveryAllocation.allocated_amount.isnot(None),
+        InvoiceDeliveryLink.status == LINK_CONFIRMED,
+    ).first() is not None
 
 
 # ── Listings ──────────────────────────────────────────────────────────────────
@@ -902,3 +1352,231 @@ def pending_proposals(db: Session, project_id: uuid.UUID) -> list[InvoiceDeliver
         InvoiceDeliveryLink.project_id == project_id,
         InvoiceDeliveryLink.status == LINK_PROPOSED,
     ).order_by(InvoiceDeliveryLink.confidence.desc().nullslast()).all()
+
+
+# ── Material position ─────────────────────────────────────────────────────────
+
+def _material_key(description: str, item_id) -> tuple[str, str]:
+    """
+    How two lines are recognised as the same material.
+
+    The catalogue item when both lines have one — that is the only identity
+    the business has actually asserted. Otherwise the normalised description,
+    which groups "CEM II 42,5N 50kg" with "Cem Ii 42.5n  50KG" and does not
+    pretend to group it with "cement". A description key is reported as such
+    so nobody mistakes it for a catalogue figure.
+    """
+    if item_id is not None:
+        return ("item", str(item_id))
+    return ("description", _normalise(description or "") or "(no description)")
+
+
+def material_position(db: Session, project_id: uuid.UUID) -> dict:
+    """
+    Per material: what was invoiced, what arrived, what is reconciled, and
+    what is still outstanding on each side.
+
+    Built from line items on both sides — invoice_items and delivery_items —
+    not from document totals. Totals cannot answer "how much cement is still
+    owed to us", which is the question this exists for.
+
+    Quantities are summed only within one unit. A material billed in tonnes
+    on one invoice and bags on another is reported as two rows with their
+    units stated, rather than one row with a number that is the sum of
+    incompatible things. `returned_quantity` comes from credit note lines,
+    which are the only record that material went back.
+
+    Every figure here is derived on read. Nothing is stored, so nothing can
+    drift out of agreement with the allocations it came from.
+    """
+    from app.models.supplier import Supplier
+
+    buckets: dict[tuple, dict] = {}
+
+    def bucket(key, description, unit, item_id) -> dict:
+        full = (key, canonical_unit(unit) or "")
+        if full not in buckets:
+            buckets[full] = {
+                "key_type": key[0], "key": key[1],
+                "description": description, "unit": canonical_unit(unit),
+                "item_id": str(item_id) if item_id else None,
+                "invoiced_quantity": 0.0, "delivered_quantity": 0.0,
+                "reconciled_quantity": 0.0, "returned_quantity": 0.0,
+                "invoiced_value": 0.0, "delivered_lines": 0, "invoiced_lines": 0,
+                "suppliers": set(),
+            }
+        return buckets[full]
+
+    # ── Invoiced, and returned ───────────────────────────────────────────────
+    invoice_rows = (
+        db.query(InvoiceItem, Invoice)
+        .join(Invoice, Invoice.id == InvoiceItem.invoice_id)
+        .filter(Invoice.project_id == project_id)
+        .all()
+    )
+    for item, invoice in invoice_rows:
+        if item.line_type not in DELIVERABLE_LINE_TYPES:
+            continue
+        row = bucket(
+            _material_key(item.normalised_description or item.description, item.item_id),
+            item.description, item.unit, item.item_id,
+        )
+        quantity = float(item.quantity) if item.quantity is not None else 0.0
+        value = float(item.line_total_excl_vat) if item.line_total_excl_vat is not None else 0.0
+        if invoice.document_kind == "CREDIT_NOTE":
+            # A credit note line is material going back. It reduces what was
+            # bought on both counts: the quantity owed to us and the value.
+            row["returned_quantity"] += quantity
+            row["invoiced_quantity"] -= quantity
+            row["invoiced_value"] -= abs(value)
+        else:
+            row["invoiced_quantity"] += quantity
+            row["invoiced_value"] += value
+            row["invoiced_lines"] += 1
+        row["suppliers"].add(str(invoice.supplier_id))
+
+    # ── Delivered, and reconciled ────────────────────────────────────────────
+    delivery_rows = (
+        db.query(DeliveryItem, Delivery)
+        .join(Delivery, Delivery.id == DeliveryItem.delivery_id)
+        .filter(Delivery.project_id == project_id)
+        .all()
+    )
+    for item, delivery in delivery_rows:
+        row = bucket(
+            _material_key(item.description, item.item_id),
+            item.description, item.unit, item.item_id,
+        )
+        row["delivered_quantity"] += float(item.quantity_received or 0)
+        row["delivered_lines"] += 1
+        row["reconciled_quantity"] += _confirmed_allocated_quantity(db, item.id)
+        row["suppliers"].add(str(delivery.supplier_id))
+
+    supplier_names = {
+        str(s.id): s.name for s in db.query(Supplier.id, Supplier.name).all()
+    } if buckets else {}
+
+    materials = []
+    for row in buckets.values():
+        invoiced = round(row["invoiced_quantity"], 3)
+        delivered = round(row["delivered_quantity"], 3)
+        reconciled = round(row["reconciled_quantity"], 3)
+        materials.append({
+            **{k: v for k, v in row.items() if k != "suppliers"},
+            "invoiced_quantity": invoiced,
+            "delivered_quantity": delivered,
+            "reconciled_quantity": reconciled,
+            "returned_quantity": round(row["returned_quantity"], 3),
+            "invoiced_value": round(row["invoiced_value"], 2),
+            # What we have paid for and not received.
+            "outstanding_delivery_quantity": round(max(0.0, invoiced - delivered), 3),
+            # What we have received and not been billed for. A real exposure:
+            # the supplier will invoice it, and until they do the project
+            # cost is understated.
+            "outstanding_invoicing_quantity": round(max(0.0, delivered - invoiced), 3),
+            # Delivered but not yet tied to an invoice line by anybody.
+            "unreconciled_delivered_quantity": round(max(0.0, delivered - reconciled), 3),
+            # What the quantity gap is worth, at the price we were charged:
+            # positive is money paid for material that has not arrived,
+            # negative is material held that has not been billed yet. Zero
+            # when there is nothing to price it from — never a guess, because
+            # a variance figure with no price behind it would be believed.
+            "financial_variance": round(
+                (row["invoiced_value"] / invoiced * (invoiced - delivered))
+                if invoiced > 0 and row["invoiced_value"] else 0.0, 2,
+            ),
+            "supplier_names": sorted(
+                supplier_names.get(s) or s for s in row["suppliers"]
+            ),
+        })
+
+    materials.sort(key=lambda m: (
+        -abs(m["outstanding_delivery_quantity"]) - abs(m["outstanding_invoicing_quantity"]),
+        m["description"].lower(),
+    ))
+    return {
+        "project_id": str(project_id),
+        "materials": materials,
+        "material_count": len(materials),
+        "with_outstanding_delivery": sum(
+            1 for m in materials if m["outstanding_delivery_quantity"] > 0),
+        "with_outstanding_invoicing": sum(
+            1 for m in materials if m["outstanding_invoicing_quantity"] > 0),
+        "note": (
+            "Quantities are grouped by catalogue item where both sides name one, and by "
+            "normalised description otherwise. A material measured in two different units "
+            "appears as two rows: summing tonnes with bags would produce a number that "
+            "means nothing."
+        ),
+    }
+
+
+# ── Automatic rematching ──────────────────────────────────────────────────────
+
+def rematch_project(
+    db: Session,
+    project_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    *,
+    auto_confirm_explicit: bool = True,
+    limit_documents: int = 200,
+) -> dict:
+    """
+    Re-run the matcher over everything in this project that is still unmatched.
+
+    Called whenever a new document lands, because a delivery note arriving
+    today is new evidence about an invoice captured last month, and nothing
+    would otherwise go back and look.
+
+    Idempotent. `_upsert_proposal` updates the existing row for a pair rather
+    than inserting a second one, `_decided_pairs` excludes every pair a human
+    has already confirmed or rejected, and the unique index on
+    (invoice_id, delivery_id) is the backstop if either of those is ever
+    wrong. Running this twice in a row produces no new rows the second time,
+    which the test suite asserts rather than assumes.
+    """
+    invoices = unmatched_invoices(db, project_id)[:limit_documents]
+    deliveries = unmatched_deliveries(db, project_id)[:limit_documents]
+
+    proposed = 0
+    confirmed = 0
+    for invoice in invoices:
+        # A credit note is not billing for a delivery; it is reversing one.
+        # Matching it against a delivery note as though it were an invoice
+        # would show the material as paid for twice.
+        if invoice.document_kind == "CREDIT_NOTE":
+            continue
+        for link in propose_for_invoice(
+            db, invoice.id, actor_id=actor_id,
+            auto_confirm_explicit=auto_confirm_explicit,
+        ):
+            proposed += 1
+            if link.status == LINK_CONFIRMED:
+                confirmed += 1
+
+    # The reverse direction, for delivery notes that arrived before their
+    # invoice. Any pair the forward pass already settled is excluded by
+    # _decided_pairs, so this is not a second attempt at the same work.
+    for delivery in deliveries:
+        for link in propose_for_delivery(
+            db, delivery.id, actor_id=actor_id,
+            auto_confirm_explicit=auto_confirm_explicit,
+        ):
+            proposed += 1
+            if link.status == LINK_CONFIRMED:
+                confirmed += 1
+
+    return {
+        "project_id": str(project_id),
+        "invoices_examined": len(invoices),
+        "deliveries_examined": len(deliveries),
+        "links_proposed": proposed,
+        "links_auto_confirmed": confirmed,
+        "message": (
+            f"{proposed} candidate pair(s), of which {confirmed} carried an unambiguous "
+            f"cross-reference and were linked automatically."
+            if proposed else
+            "Nothing new to match: every unmatched document has already been considered "
+            "against every other."
+        ),
+    }

@@ -12,6 +12,10 @@ class AllocationRead(BaseModel):
 
     id: uuid.UUID
     delivery_item_id: uuid.UUID
+    # Null means this allocation is against the invoice as a whole, which is
+    # the only thing migration 0083 could express and is still the right
+    # record for a historical invoice with no lines.
+    invoice_item_id: Optional[uuid.UUID] = None
     allocated_quantity: Optional[float] = None
     allocated_amount: Optional[float] = None
     notes: Optional[str] = None
@@ -64,6 +68,11 @@ class AllocationWrite(BaseModel):
     """
 
     delivery_item_id: uuid.UUID
+    # Set it for line-to-line reconciliation, and both sides are checked for
+    # over-allocation. Leave it out to allocate the invoice as a whole
+    # against the delivered line, which is what a header-only invoice can
+    # support.
+    invoice_item_id: Optional[uuid.UUID] = None
     allocated_quantity: Optional[float] = Field(default=None, gt=0)
     allocated_amount: Optional[float] = Field(default=None, ge=0)
     notes: Optional[str] = Field(default=None, max_length=500)

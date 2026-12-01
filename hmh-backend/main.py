@@ -368,6 +368,14 @@ from app.api.v1.invoice_delivery_links import (
 )
 app.include_router(invoice_delivery_router, prefix="/api/v1")
 app.include_router(invoice_delivery_project_router, prefix="/api/v1")
+from app.api.v1.invoice_items import (
+    project_router as invoice_items_project_router,
+    router as invoice_items_router,
+)
+app.include_router(invoice_items_router, prefix="/api/v1")
+app.include_router(invoice_items_project_router, prefix="/api/v1")
+from app.api.v1.supplier_statements import router as supplier_statements_router
+app.include_router(supplier_statements_router, prefix="/api/v1")
 from app.api.v1.procurement_analytics import router as procurement_analytics_router
 app.include_router(procurement_analytics_router, prefix="/api/v1")
 

@@ -64,6 +64,15 @@ _REQUIRED_FIELDS: dict[AIImportDocumentType, tuple[str, ...]] = {
     AIImportDocumentType.DELIVERY_NOTE: ("supplier_name",),
     AIImportDocumentType.GOODS_RECEIVED_NOTE: (),
     AIImportDocumentType.PAYMENT_PROOF: ("total_amount",),
+    # A receipt without a total records a payment of an unknown amount, which
+    # is not a record of anything. The document number is not required: till
+    # slips frequently have none, and refusing the document for that would
+    # reject the whole category.
+    AIImportDocumentType.RECEIPT: ("supplier_name", "total_amount"),
+    # A statement is only useful if we know whose account it is. Its own
+    # total is not required, because the figures that matter are the
+    # individual lines, and they are reconciled rather than posted.
+    AIImportDocumentType.SUPPLIER_STATEMENT: ("supplier_name",),
 }
 
 # Document types whose posting moves stock. These carry the receipt-evidence rule.
@@ -247,6 +256,28 @@ def evaluate(
             "PAYMENT_NOT_AUTO_POSTED",
             "Proof of payment is recorded as evidence only. A payment must be captured "
             "through the payments screen against the invoice it settles.",
+            REVIEW,
+        ))
+    if document.document_type == AIImportDocumentType.RECEIPT:
+        # A receipt is the one document that evidences a purchase and its
+        # settlement together, so posting it writes both records. That is
+        # worth a person's eyes every time: a till slip that is really a
+        # quotation, or a duplicate of a receipt already captured, would
+        # otherwise create a paid invoice nobody authorised.
+        reasons.append(Reason(
+            "RECEIPT_CREATES_PAID_PURCHASE",
+            "A receipt is evidence of a purchase and of its payment at the same moment. "
+            "Posting it records both, so the amount and the supplier are checked by a "
+            "person first.",
+            REVIEW,
+        ))
+    if document.document_type == AIImportDocumentType.SUPPLIER_STATEMENT:
+        reasons.append(Reason(
+            "STATEMENT_NEVER_POSTED",
+            "A supplier statement restates invoices that are already recorded, so it "
+            "creates nothing. It is reconciled against this supplier's invoices and "
+            "payments, and the lines it names that are missing here are reported for "
+            "capture.",
             REVIEW,
         ))
 

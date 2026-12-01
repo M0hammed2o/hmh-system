@@ -121,7 +121,16 @@ class InvoiceDeliveryAllocation(Base):
 
     __tablename__ = "invoice_delivery_allocations"
     __table_args__ = (
-        UniqueConstraint("link_id", "delivery_item_id", name="uq_invoice_delivery_allocation_line"),
+        # Migration 0084 widened 0083's (link_id, delivery_item_id) key to
+        # include the invoice line, because line-to-line matching needs
+        # several allocations against one delivered line -- one per invoice
+        # line that covers part of it. The index is NULLS NOT DISTINCT in
+        # the database, which is what keeps 0083's guarantee for the
+        # header-level rows where invoice_item_id is NULL.
+        UniqueConstraint(
+            "link_id", "delivery_item_id", "invoice_item_id",
+            name="uq_invoice_delivery_allocation_pair",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -132,6 +141,14 @@ class InvoiceDeliveryAllocation(Base):
     delivery_item_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("delivery_items.id", ondelete="CASCADE"),
         nullable=False, index=True,
+    )
+    # Added in 0084. NULL means this allocation is against the invoice as a
+    # whole -- the only thing 0083 could express, and still the right record
+    # for a historical invoice that has no lines. Set, it names the invoice
+    # line, which is what makes the quantity on both sides comparable.
+    invoice_item_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("invoice_items.id", ondelete="CASCADE"),
+        nullable=True, index=True,
     )
 
     allocated_quantity: Mapped[Optional[float]] = mapped_column(Numeric(14, 3), nullable=True)

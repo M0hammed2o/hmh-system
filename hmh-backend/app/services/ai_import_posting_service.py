@@ -725,6 +725,26 @@ def post_goods_receipt(
         raise
 
     _attach_source(db, document, AttachmentEntity.DELIVERY, delivery.id)
+
+    # ── Look for the invoice that bills this delivery ────────────────────────
+    # The reverse direction, and a first-class one rather than a fallback: a
+    # delivery note photographed on site routinely arrives weeks before the
+    # supplier's invoice, and when the invoice does arrive the matcher runs
+    # from that side too. Doing it here means the scan itself searches, and
+    # the user is not asked to open a reconciliation screen and start a
+    # match by hand.
+    auto_links = []
+    try:
+        from app.services import invoice_delivery_link_service as links
+        auto_links = links.propose_for_delivery(
+            db, delivery.id, actor_id=actor.id, auto_confirm_explicit=True,
+        )
+    except Exception:                               # noqa: BLE001 - matching is additive
+        logger.exception(
+            "ai_import delivery-to-invoice matching failed for document=%s; the "
+            "delivery stands unmatched.", document.id,
+        )
+
     audit_service.write_event(
         db, AuditAction.CREATE, "ai_import_goods_receipt", actor.id, delivery.id,
         after_value={
@@ -733,6 +753,10 @@ def post_goods_receipt(
             "source_document": str(document.id),
             "is_legacy": document.is_legacy,
             "lines": len(items),
+            "invoice_links_proposed": len(auto_links),
+            "invoice_links_confirmed": sum(
+                1 for link in auto_links if link.status == "CONFIRMED"
+            ),
         },
         notes="Stock updated from an imported delivery document via the standard delivery service.",
     )
@@ -854,6 +878,45 @@ def post_supplier_invoice(
 
     _attach_source(db, document, AttachmentEntity.INVOICE, invoice.id)
 
+    # ── The lines the supplier billed ────────────────────────────────────────
+    # Migration 0084 gave invoices line items, so the extracted lines now
+    # have somewhere to go instead of being discarded with the payload. They
+    # are stored as AI_EXTRACTED with their own per-line confidence, never
+    # as though a person had typed them, and the invoice header total is not
+    # touched: if the lines disagree with it, that is reported and left for
+    # somebody to settle against the paper.
+    line_report = None
+    try:
+        from app.services import invoice_item_service
+        line_report = invoice_item_service.capture_from_extraction(
+            db, invoice.id, payload, actor.id, source_document_id=document.id,
+        )
+    except Exception:                               # noqa: BLE001 - never lose the liability
+        # The liability is the point of this posting and it is already
+        # recorded. A failure to capture line detail must not undo it.
+        logger.exception(
+            "ai_import could not capture invoice line items for document=%s; the "
+            "invoice stands without them.", document.id,
+        )
+
+    # ── Look for the delivery notes this invoice covers ──────────────────────
+    # Done here rather than on a screen the user has to find: an invoice
+    # arriving is new evidence about every delivery note already captured,
+    # and nothing else would go back and look. Only an unambiguous explicit
+    # cross-reference is confirmed automatically; anything less is left as a
+    # proposal with its reasoning attached.
+    auto_links = []
+    try:
+        from app.services import invoice_delivery_link_service as links
+        auto_links = links.propose_for_invoice(
+            db, invoice.id, actor_id=actor.id, auto_confirm_explicit=True,
+        )
+    except Exception:                               # noqa: BLE001 - matching is additive
+        logger.exception(
+            "ai_import invoice-to-delivery matching failed for document=%s; the "
+            "invoice stands unmatched.", document.id,
+        )
+
     # ── Close the pro-forma this invoice supersedes ──────────────────────────
     # The supplier asked for the money in advance, and is now invoicing for
     # the same purchase. Leaving the pending charge open would show the
@@ -876,6 +939,12 @@ def post_supplier_invoice(
             "source_document": str(document.id),
             "is_legacy": document.is_legacy,
             "settled_provisional_charge": str(settled_charge.id) if settled_charge else None,
+            "line_items_captured": (line_report or {}).get("line_count", 0),
+            "line_header_state": (line_report or {}).get("state"),
+            "delivery_links_proposed": len(auto_links),
+            "delivery_links_confirmed": sum(
+                1 for link in auto_links if link.status == "CONFIRMED"
+            ),
         },
         notes="Supplier liability recorded from an imported invoice. Payment status remains "
               "derived from recorded payments.",
@@ -1095,6 +1164,253 @@ def post_provisional_charge(
     return _complete(db, posting, charge.id, charge.reference)
 
 
+# ── Phase 8: receipt (cash purchase) ──────────────────────────────────────────
+
+def post_receipt(
+    db: Session,
+    document: AIImportDocument,
+    payload: DocumentExtractionPayload,
+    actor: User,
+) -> AIImportPosting:
+    """
+    Record a cash purchase: the liability and its settlement together.
+
+    A receipt is the only document in this pipeline that evidences both. A
+    till slip says material was bought AND that it was paid for at the
+    counter, so posting it as an invoice alone would leave an unpaid payable
+    for money that has already left the account -- and somebody would pay it
+    again.
+
+    The payment written here is a real payment record, captured from a real
+    receipt, which is a different thing from the PAID stamp a supplier puts
+    on an invoice. That stamp is a claim and stays evidence only. This is a
+    till slip: the money moved at the moment the document was issued, and
+    the document is the record of it. `payment_reference` carries the
+    receipt number so the two can never be mistaken for one another, and the
+    audit note says which of the two this was.
+
+    Invoice status is still not set by hand. It is recalculated from the
+    payment rows by payment_service._recalculate_invoice_status, exactly as
+    it is for every other payment.
+    """
+    from app.models.enums import PaymentType
+    from app.schemas.invoice import InvoiceCreate
+    from app.schemas.payment import PaymentCreate
+    from app.services import invoice_service, payment_service
+
+    project_id = _require(document.project_id, "The project for this receipt is not set.")
+    supplier_id = _require(
+        document.supplier_id,
+        "The supplier for this receipt is not set. Link or create the supplier first.",
+    )
+    total = _as_float(payload.value("total_amount"))
+    if total is None or total <= 0:
+        raise PostingRefused(
+            "The receipt total could not be read, so neither the purchase nor the "
+            "payment can be recorded."
+        )
+
+    # A till slip often has no number of its own. A deterministic fallback is
+    # used rather than a random one, so a second upload of the same receipt
+    # collides with the first and is refused as a duplicate instead of
+    # creating a second purchase.
+    number = payload.value("document_number")
+    reference = (
+        str(number).strip() if number
+        else f"RECEIPT-{document.checksum_sha256[:12].upper()}"
+    )
+
+    data = InvoiceCreate(
+        invoice_number=reference,
+        supplier_id=supplier_id,
+        site_id=_safe_site_id(db, document, project_id),
+        purchase_order_id=None,
+        invoice_date=_as_date(payload.value("issue_date")),
+        due_date=_as_date(payload.value("issue_date")),
+        subtotal_amount=_as_float(payload.value("subtotal_amount")),
+        vat_amount=_as_float(payload.value("vat_amount")),
+        total_amount=total,
+        vat_rate_used=_as_float(payload.value("vat_rate")),
+        notes=(
+            "Cash purchase captured from a receipt. The receipt is evidence of the "
+            "purchase and of its payment, and both were recorded.\n"
+            + (_legacy_note(document, payload) or "")
+        ).strip(),
+    )
+
+    snapshot = {
+        "type": "receipt", "reference": reference,
+        "total_amount": total, "supplier_id": str(supplier_id),
+    }
+    _rows_before = _written_row_count(db, "invoice", project_id)
+    posting = _claim(db, document, "invoice", actor.id, snapshot)
+    try:
+        invoice = invoice_service.create_invoice(db, project_id, data, actor.id)
+    except ConflictError as exc:
+        _release(
+            db, posting.id, str(exc), entity_type=posting.entity_type,
+            project_id=project_id, count_before=_rows_before,
+        )
+        raise PostingRefused(
+            f"A document numbered {reference} is already recorded for this supplier, so "
+            f"this receipt was not captured a second time."
+        ) from exc
+    except _PRE_WRITE_ERRORS as exc:
+        _release(
+            db, posting.id, str(exc), entity_type=posting.entity_type,
+            project_id=project_id, count_before=_rows_before,
+        )
+        raise
+    except Exception:
+        logger.exception(
+            "ai_import receipt posting failed after the claim was taken; claim left "
+            "in place for document=%s", document.id,
+        )
+        raise
+
+    _attach_source(db, document, AttachmentEntity.INVOICE, invoice.id)
+
+    # The settlement. If this fails the purchase stands on its own and the
+    # posting is reported as incomplete, which is the honest outcome: the
+    # liability is real either way, and a missing payment is visible as an
+    # unpaid invoice rather than hidden by a rollback.
+    payment = payment_service.create_payment(
+        db, project_id,
+        PaymentCreate(
+            payment_type=PaymentType.SUPPLIER,
+            amount_paid=total,
+            invoice_id=invoice.id,
+            supplier_id=supplier_id,
+            payment_reference=f"{reference}-RCPT",
+            payment_date=_as_date(payload.value("issue_date")),
+            payment_method="CASH",
+            notes=(
+                "Paid at the till. Captured from the receipt itself, which is the "
+                "record of the money moving -- not from a PAID stamp on an invoice, "
+                "which is only a supplier's claim."
+            ),
+        ),
+        actor.id,
+    )
+
+    audit_service.write_event(
+        db, AuditAction.CREATE, "ai_import_receipt", actor.id, invoice.id,
+        after_value={
+            "reference": reference,
+            "total_amount": float(invoice.total_amount),
+            "payment_id": str(payment.id),
+            "source_document": str(document.id),
+            "is_legacy": document.is_legacy,
+        },
+        notes=(
+            "Cash purchase recorded from a receipt, with its payment. The payment is "
+            "evidence from the receipt, which is distinct from an unverified PAID stamp."
+        ),
+    )
+    return _complete(db, posting, invoice.id, reference)
+
+
+# ── Phase 9: supplier credit note ─────────────────────────────────────────────
+
+def post_credit_note(
+    db: Session,
+    document: AIImportDocument,
+    payload: DocumentExtractionPayload,
+    actor: User,
+) -> AIImportPosting:
+    """
+    Record a supplier credit: material returned, or an invoice overcharged.
+
+    Stored through invoice_service.create_credit_note as an invoice of kind
+    CREDIT_NOTE with a negative total, which is what makes it net against
+    the supplier balance in every place that balance is already computed.
+    See that function for why a separate credit_notes table would have been
+    worse.
+
+    The credited invoice is taken only from an accepted match -- never
+    guessed from the amount. Two invoices from one supplier for the same
+    figure are ordinary, and crediting the wrong one misstates what is owed
+    on both.
+    """
+    from app.schemas.invoice_item import CreditNoteCreate
+    from app.services import invoice_service
+
+    project_id = _require(document.project_id, "The project for this credit note is not set.")
+    supplier_id = _require(
+        document.supplier_id,
+        "The supplier for this credit note is not set. Link or create the supplier first.",
+    )
+    number = _require(
+        payload.value("document_number"),
+        "The credit note number could not be read. It is required to prevent the same "
+        "credit being recorded twice.",
+    )
+    total = _as_float(payload.value("total_amount"))
+    if total is None or total == 0:
+        raise PostingRefused(
+            "The credit note total could not be read, so no credit can be recorded."
+        )
+
+    invoice_match = matching.best_match(db, document.id, "invoice")
+    data = CreditNoteCreate(
+        supplier_id=supplier_id,
+        credit_note_number=str(number).strip(),
+        credits_invoice_id=invoice_match.target_id if invoice_match else None,
+        credit_note_date=(
+            payload.value("issue_date") if payload.value("issue_date") else None
+        ),
+        site_id=_safe_site_id(db, document, project_id),
+        subtotal_amount=abs(_as_float(payload.value("subtotal_amount")) or 0) or None,
+        vat_amount=abs(_as_float(payload.value("vat_amount")) or 0) or None,
+        total_amount=abs(total),
+        vat_rate_used=_as_float(payload.value("vat_rate")),
+        reason=_legacy_note(document, payload) or "Supplier credit note.",
+    )
+
+    snapshot = {
+        "type": "credit_note", "number": data.credit_note_number,
+        "total_amount": -abs(total), "supplier_id": str(supplier_id),
+    }
+    _rows_before = _written_row_count(db, "invoice", project_id)
+    posting = _claim(db, document, "credit_note", actor.id, snapshot)
+    try:
+        credit = invoice_service.create_credit_note(db, project_id, data, actor.id)
+    except ConflictError as exc:
+        _release(
+            db, posting.id, str(exc), entity_type=posting.entity_type,
+            project_id=project_id, count_before=_rows_before,
+        )
+        raise PostingRefused(
+            f"Credit note {data.credit_note_number} is already recorded for this "
+            f"supplier, so no second credit was created."
+        ) from exc
+    except _PRE_WRITE_ERRORS as exc:
+        _release(
+            db, posting.id, str(exc), entity_type=posting.entity_type,
+            project_id=project_id, count_before=_rows_before,
+        )
+        raise
+
+    _attach_source(db, document, AttachmentEntity.INVOICE, credit.id)
+
+    audit_service.write_event(
+        db, AuditAction.CREATE, "ai_import_credit_note", actor.id, credit.id,
+        after_value={
+            "credit_note_number": credit.invoice_number,
+            "total_amount": float(credit.total_amount),
+            "credits_invoice_id": (
+                str(credit.credits_invoice_id) if credit.credits_invoice_id else None
+            ),
+            "source_document": str(document.id),
+        },
+        notes=(
+            "Supplier credit recorded as a negative invoice so it nets against the "
+            "supplier balance. No payment status was changed."
+        ),
+    )
+    return _complete(db, posting, credit.id, credit.invoice_number)
+
+
 # ── Unsupported postings ──────────────────────────────────────────────────────
 
 _UNSUPPORTED: dict[AIImportDocumentType, str] = {
@@ -1103,11 +1419,16 @@ _UNSUPPORTED: dict[AIImportDocumentType, str] = {
     # own — Procurement and provisional_charges — so they post, and neither
     # touches Accounts Payable or stock. See post_quotation and
     # post_provisional_charge above.
-    AIImportDocumentType.SUPPLIER_CREDIT_NOTE: (
-        "This system has no credit note record, so a credit cannot be posted against the "
-        "supplier balance. The credit note is stored as evidence and linked to the invoice "
-        "it relates to; apply the credit manually when settling that invoice. "
-        "See docs/AI_DOCUMENT_IMPORT_COMPLETION.md for this known gap."
+    # SUPPLIER_CREDIT_NOTE used to be refused here: the system had no credit
+    # record at all. Migration 0084 gave it one -- a negative invoice, which
+    # nets through every place the supplier balance is already summed -- so
+    # it posts through post_credit_note above.
+    AIImportDocumentType.SUPPLIER_STATEMENT: (
+        "A supplier statement is never posted. Every line on it normally restates an "
+        "invoice this system already holds, so posting it would create a second "
+        "liability for each one. Reconcile it instead, from the statement screen: that "
+        "reports which of its lines are missing here, which are already recorded, and "
+        "where the balances disagree."
     ),
     AIImportDocumentType.PAYMENT_PROOF: (
         "Proof of payment is stored as evidence only. Capture the payment on the payments "
@@ -1186,6 +1507,10 @@ def post_document(
         )
     elif doc_type == AIImportDocumentType.SUPPLIER_INVOICE:
         posting = post_supplier_invoice(db, document, payload, actor)
+    elif doc_type == AIImportDocumentType.SUPPLIER_CREDIT_NOTE:
+        posting = post_credit_note(db, document, payload, actor)
+    elif doc_type == AIImportDocumentType.RECEIPT:
+        posting = post_receipt(db, document, payload, actor)
     else:
         raise PostingRefused(
             f"No posting path is implemented for {doc_type.value.replace('_', ' ').lower()}."
@@ -1224,6 +1549,11 @@ _POSTED_ENTITY_MODELS: dict[str, str] = {
     "invoice":          "app.models.invoice:Invoice",
     "quotation":           "app.models.quotation:Quotation",
     "provisional_charge":  "app.models.provisional_charge:ProvisionalCharge",
+    # A credit note is an Invoice row of kind CREDIT_NOTE (migration 0084),
+    # so it resolves to the same model. The entity_type is kept distinct
+    # because the two are not interchangeable to a person reading the
+    # posting log, and _written_row_count counts them separately.
+    "credit_note":         "app.models.invoice:Invoice",
 }
 
 
