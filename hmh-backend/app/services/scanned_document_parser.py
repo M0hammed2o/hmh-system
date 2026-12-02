@@ -1035,6 +1035,13 @@ def extract_line_items(lines: Iterable[str]) -> tuple[list[dict], list[str]]:
         unit_match = _UNIT_TOKEN.search(line)
         items.append({
             "description": re.sub(r"\s+", " ", description)[:200],
+            # The row exactly as printed, because the cleaned description is
+            # not enough for one job that matters: the delivery-note number on
+            # the client's tax invoice sits *inside* the line text, after a
+            # size like "1.200mm" that the description is deliberately cut at.
+            # So the reference survives here and nowhere else, and
+            # invoice_delivery_link_service needs it to propose a link at all.
+            "source_line": re.sub(r"\s+", " ", line.strip())[:300],
             "stock_code": _row_stock_code(line, qty, total),
             "quantity": qty,
             "unit": unit_match.group(0) if unit_match else None,

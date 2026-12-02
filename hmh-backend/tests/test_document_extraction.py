@@ -787,3 +787,23 @@ def test_a_row_with_no_leading_code_withholds_one():
     ])
     assert len(items) == 1
     assert items[0]["stock_code"] is None
+
+
+def test_each_row_keeps_the_text_as_printed():
+    """
+    The cleaned description is cut at the first figure with cents, which on the
+    client's own tax invoice falls *before* the delivery-note number buried in
+    the line text. So the row as printed is kept beside the cleaned version:
+    it is the only place a cross-reference inside a line survives, and the
+    invoice-to-delivery matcher cannot propose a link without one.
+    """
+    row = ("BLKLIN Lintel SmBlock 140 x 70mm 1.200mm d/n 77041 "
+           "6.000 each 71.64 429.84")
+    items, _ = parser.extract_line_items([row])
+    assert len(items) == 1
+    item = items[0]
+    # The description stops early, which is correct and is the whole problem.
+    assert "d/n" not in (item["description"] or "")
+    # The printed row keeps it.
+    assert "d/n 77041" in item["source_line"]
+    assert item["source_line"] == " ".join(row.split())
