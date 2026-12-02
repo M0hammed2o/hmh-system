@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Optional
 
 from sqlalchemy import func
@@ -67,7 +67,7 @@ def _key(reference: Any) -> str:
     """
     Compare document numbers the way a person does.
 
-    "INV 85956", "inv-85956" and "85956" are one document to everybody
+    "INV 40156", "inv-40156" and "40156" are one document to everybody
     except a string comparison, and a statement prints whichever form the
     supplier's system uses -- rarely the form on the invoice itself.
     """
@@ -195,7 +195,7 @@ def reconcile(
         invoice = candidates[0]
         seen_ids.add(invoice.id)
         ours_amount = _dec(invoice.total_amount) or Decimal("0")
-        difference = (amount - ours_amount).quantize(Decimal("0.01"))
+        difference = (amount - ours_amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         settled = paid_by_invoice.get(invoice.id, Decimal("0")) >= ours_amount - AMOUNT_TOLERANCE
 
         if abs(difference) > AMOUNT_TOLERANCE:
@@ -271,11 +271,11 @@ def reconcile(
         "counts": counts,
         "findings": findings,
         "not_on_statement": not_on_statement,
-        "statement_claimed_total": float(claimed_total.quantize(Decimal("0.01"))),
+        "statement_claimed_total": float(claimed_total.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
         "statement_declared_total": float(declared) if declared is not None else None,
-        "our_outstanding_total": float(our_outstanding.quantize(Decimal("0.01"))),
+        "our_outstanding_total": float(our_outstanding.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)),
         "balance_difference": float(
-            (claimed_total - our_outstanding).quantize(Decimal("0.01"))
+            (claimed_total - our_outstanding).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         ),
         "liability_created": False,
         "message": (

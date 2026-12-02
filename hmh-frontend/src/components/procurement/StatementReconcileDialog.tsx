@@ -53,7 +53,7 @@ export function parseStatementLines(text: string): Array<{ reference: string; am
     //     Tax Invoice 40156 <tab> 5 750.00
     //
     // splits as reference "Tax Invoice" and amount "40156 5 750.00", which
-    // strips to 859 565 750.00 — a R5 750 line read as R859 million, and a
+    // strips to 401 565 750.00 — a R5 750 line read as R401 million, and a
     // reference with the document number missing, so it matches nothing.
     //
     // So the amount is built from the last whitespace-separated token and
@@ -61,6 +61,18 @@ export function parseStatementLines(text: string): Array<{ reference: string; am
     // token to the left must be one to three digits, and the part already
     // collected must begin with exactly three. "40156" is five digits, so it
     // stops there and stays in the reference, where it belongs.
+    // A line made entirely of digits and separators carries no reference, so
+    // there is nothing to match it to. It must be skipped rather than split:
+    // splitting reads "5 750.00" -- one figure of R5 750 -- as a reference of
+    // "5" and an amount of R750. That understates the line by R5 000 *and*
+    // invents a reference matching no document, which the reconciliation then
+    // reports as a missing invoice that never existed.
+    //
+    // The walk below reserves at least one token for the reference, which is
+    // what makes the split happen. The guard belongs here instead, because the
+    // question is whether the line has a reference at all.
+    if (!/[A-Za-z]/.test(line)) continue;
+
     const tokens = line.split(/[\s   ]+/);
     let takenFrom = tokens.length - 1;
     if (takenFrom < 1) continue;
