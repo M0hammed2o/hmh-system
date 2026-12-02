@@ -9,7 +9,8 @@ where something could not be measured, it says so and says what would settle it.
 |---|---|
 | Working branch | `release/external-procurement-sanitised`, pushed to `feat/external-procurement-invoice-delivery-matching` |
 | **PR #12** | **MERGED** as `c21151d` at 18:55Z on 2026-12-02, **by the account owner** — not by Claude, which was never authorised to merge |
-| **PR #13** | Open, against `main`, carrying the six commits written after that merge |
+| **PR #13** | **MERGED** as `5767d82` at 20:42Z, again by the account owner |
+| **PR #14** | Open, mergeable, CI green — the matching safeguards, pushed after PR #13 merged |
 | Migration head | **0088** |
 | Working tree | Clean, apart from two untracked files that belong to the owner (`HMH_Payroll_System_Proposal.md`, `invoices/`), now also in `.git/info/exclude` so no `git add -A` can stage them |
 
@@ -56,27 +57,33 @@ now merged to `main`. Removing them means force-pushing shared history.
 
 ## 3. Backend test results
 
-Full suite against real PostgreSQL, not SQLite:
+**One run, isolated, against the exact committed candidate.**
+A detached worktree at **`f868844`**, a database created fresh for the run and
+migrated to **0088**, real PostgreSQL:
 
-**2187 collected · 2185 passed · 0 failed · 2 skipped.**
+**2194 collected · 2192 passed · 0 failed · 2 skipped**, in about 35 minutes.
 
-Stated precisely, because the last two were not in the same run: one complete
-run of 39 m 57 s gave **2183 passed, 2 failed, 2 skipped**, and both failures
-were tests I had written and never executed — they called the analytics
-function by a name it does not have. Corrected, and that file now passes 7 of
-7. **The whole suite was not re-run after that one-line change to a test
-file**, so 2183 of the 2185 were observed together and 2 were observed
-separately.
+This supersedes every earlier figure, and not only because it is one run.
 
-The two skips are legitimate: a POSIX mode-bit assertion that means nothing on
+The earlier "2185 passed, 0 failed" was real but it came from a database built
+by `create_all()` from the ORM models. **Production is built by the
+migrations**, and against that schema the same commit had **15 failures** —
+all one `NotNullViolation`. The number was not wrong; what it was evidence
+*about* was narrower than it appeared. See section 9a.
+
+Every passing test above comes from one run, of one commit, against a database
+built the way production's is.
+
+The 2 skips are legitimate: a POSIX mode-bit assertion that means nothing on
 Windows and does run in CI on Linux, and one parametrised case covered by a
-dedicated test beside it. Roughly 250 of these tests are new across this work.
+dedicated test beside it. No test is retried, and none is skipped to obtain a
+pass.
 
-Suites of particular interest, all passing: 36 credit-note tests plus 2
-concurrency cases, 13 receipt-atomicity tests, 7 PostgreSQL concurrency tests,
-25 company-access enforcement tests plus 10 administration tests, 25
-seed-credential tests, 8 storage round-trip tests, 82 extraction-parser tests,
-31 invoice-to-delivery link tests, and 7 on the outstanding-balance figures.
+Suites of particular interest, all within that run: credit notes and their
+concurrency cases, receipt atomicity, PostgreSQL concurrency, company-access
+enforcement and administration, the seed-credential guards, the storage round
+trip, the extraction parser, the invoice-to-delivery link suite including the
+new matching safeguards, and the outstanding-balance figures.
 
 ## 4. TypeScript, unit tests and the production build
 
@@ -251,6 +258,70 @@ different tables, and tests pin it.
 **Cash refunds are not supported.** A supplier credit reduces what is owed; it
 is not a record of money coming back, and whoever reconciles a bank statement
 will not find the receipt side of a refund here. Building one is a feature.
+
+## 9a. The test suite was validating a schema that exists nowhere else
+
+The finding that justified the isolated run, and the most consequential one of
+this work.
+
+The test database is built by `create_all()` from the ORM models. Production is
+built by Alembic. **Any disagreement between the two is invisible to every
+test.**
+
+**Live, and now fixed.** `Payment.payment_date` was `nullable=True` in the model
+and `NOT NULL` in migration 0001. The request schema accepts it as optional, the
+service passed it through, and the payments screen sends `null` when the date
+box is left blank. So **every payment submitted without a date was a 500 in
+production**, while 2174 tests passed. Fixed in three places: the model now
+matches the database, the service refuses with a sentence rather than letting
+the database raise, and the form marks the field required and says why.
+
+Deliberately **not** defaulted to today. Reconciliation, supplier statements and
+ageing all place a payment by that date, and putting an invented date on money
+is worse than refusing the request.
+
+**Latent, and deliberately not fixed in this release.**
+`item_aliases.alias` and `usage_remaining_proofs.image_url` are `NOT NULL` with
+no default and the models do not declare them at all — so the ORM cannot supply
+a value and the first insert would fail in production having passed every test.
+**No service writes either table**, which is why nothing has hit them. A
+migration dropping `NOT NULL` from both is the one-line fix; it is not in this
+release because the release is anchored on head 0088 and about to deploy, and a
+schema change nothing currently needs does not belong in it. Both are named in
+the guard so the next feature to touch those tables is told.
+
+**The guard.** `tests/test_model_migration_parity.py`, three tests: nullability
+compared against the ORM's metadata, failing only on the dangerous direction
+(model optional, database required — the reverse is safe and there are 21
+pre-existing cases); `NOT NULL` columns the models never declare; and the
+payment refusal itself. Checked for vacuousness: reverting the model makes it
+fail naming `payments.payment_date`. It skips, with a reason, on a
+`create_all()` database, because there it would pass without checking anything.
+
+**Two test defects the same run exposed.** `test_upload_rejected_oversize`
+asserted a 5 MB cap while the shipped default is **20 MB** — it passed only
+because of the developer's `.env`, so on a clean checkout a 6 MB upload was
+accepted. And the item-alias fixture inserted through the ORM, which cannot
+satisfy that table's real schema.
+
+## 9b. A pattern worth more than any single finding
+
+Four times in this work a result came from a measurement that bypassed the path
+being described:
+
+1. **The extraction engine instead of the ingestion path** — hid a storage
+   defect that failed all 20 documents.
+2. **A CI gate whose steps were run by hand but which had never executed** —
+   failed on its own `SECRET_KEY` the first time it ran.
+3. **A change left unstaged** while the journey was re-run against the working
+   tree and reported 20 of 20.
+4. **A test schema built from the models** instead of the migrations — hid a
+   500 on the payments endpoint.
+
+Each was found by checking, not by the tests. The counter is cheap and is now
+written into the work: drive the real entry point, trigger the real workflow,
+read `git status` before believing a run, and build the test schema the way
+production's is built.
 
 ## 10. Security findings and the credential rotation
 
@@ -448,9 +519,10 @@ because the API reported zero registered workflows and that was taken as an
 explanation rather than a warning. The one thing not verified was the thing whose
 job is verifying.
 
-Now green: `frontend types and build` 38 s, `migrations and financial suites`
-3 m 53 s. Both Vercel previews pass. A Vercel preview is a deployment, not CI,
-and is not counted as verification here.
+Now green, and green on every commit since: `cab5684`, `2c02662`, `f9fa7da`,
+`3d1c1f9` and `f868844` all pass both jobs, and the `push` run on `main` after
+PR #13 merged passed as well. A Vercel preview is a deployment, not CI, and is
+not counted as verification here.
 
 ## 15. Production OCR
 
