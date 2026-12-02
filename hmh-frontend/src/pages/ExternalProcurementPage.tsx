@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import ExternalInvoiceDialog from "@/components/procurement/ExternalInvoiceDialog";
 import LineMatchDialog from "@/components/procurement/LineMatchDialog";
+import LifecyclePanel from "@/components/procurement/LifecyclePanel";
 import StatementReconcileDialog from "@/components/procurement/StatementReconcileDialog";
 
 const money = (n: number | null | undefined) =>
@@ -35,13 +36,14 @@ const money = (n: number | null | undefined) =>
 const day = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" }) : "—";
 
-type Tab = "suggested" | "invoices" | "deliveries" | "materials";
+type Tab = "suggested" | "invoices" | "deliveries" | "materials" | "lifecycle";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "suggested", label: "Suggested matches" },
   { key: "invoices", label: "Unmatched invoices" },
   { key: "deliveries", label: "Unmatched delivery notes" },
   { key: "materials", label: "Material position" },
+  { key: "lifecycle", label: "Money position" },
 ];
 
 type Dialog = null | { kind: "invoice" } | { kind: "credit_note" }
@@ -265,8 +267,10 @@ export default function ExternalProcurementPage() {
                   </article>
                 ))}
               </div>
-        ) : (
+        ) : tab === "materials" ? (
           <MaterialPositionTable position={materials} />
+        ) : (
+          <LifecyclePanel projectId={projectId} />
         )}
 
       {dialog?.kind === "invoice" && (

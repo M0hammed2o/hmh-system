@@ -376,6 +376,12 @@ app.include_router(invoice_items_router, prefix="/api/v1")
 app.include_router(invoice_items_project_router, prefix="/api/v1")
 from app.api.v1.supplier_statements import router as supplier_statements_router
 app.include_router(supplier_statements_router, prefix="/api/v1")
+from app.api.v1.company_access import router as company_access_router
+app.include_router(company_access_router, prefix="/api/v1")
+from app.api.v1.invoice_po_links import router as invoice_po_links_router
+app.include_router(invoice_po_links_router, prefix="/api/v1")
+from app.api.v1.boq_financial import router as boq_financial_router
+app.include_router(boq_financial_router, prefix="/api/v1")
 from app.api.v1.procurement_analytics import router as procurement_analytics_router
 app.include_router(procurement_analytics_router, prefix="/api/v1")
 

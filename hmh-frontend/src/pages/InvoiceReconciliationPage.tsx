@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import client from "@/api/client";
+import InvoicePurchaseOrders from "@/components/procurement/InvoicePurchaseOrders";
 import { API_BASE } from "@/lib/constants";
 
 // Resolve a stored file path (/uploads/...) to a full backend URL
@@ -241,6 +242,11 @@ function ProofPackDetail({ proof, onBack, onApproved }: {
           <p className="text-xs text-muted-foreground">incl. VAT</p>
         </div>
       </div>
+
+      {/* Which purchase orders this invoice covers. Shown before the issues
+          banner because a consolidated invoice against several orders is the
+          context an approver needs to read the rest of the pack. */}
+      <InvoicePurchaseOrders invoiceId={proof.invoice_id} canEdit />
 
       {/* Issues banner */}
       {(proof.missing_delivery_note || proof.missing_signature || !proof.is_matched) && (
