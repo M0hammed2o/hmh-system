@@ -626,13 +626,16 @@ def test_unknown_ids_are_not_found(client, db, ctx):
 
 # ---- The cross-reference that was extracted and then thrown away -------------
 #
-# An explicit cross-reference scores 0.60 against a 0.75 proposal threshold, and
-# every other signal together comes to 0.45 -- so without a reference **no pair
-# can ever be proposed**. The matcher looks for it in `invoice.notes` and
-# `delivery.comments`, and the document importer was writing provenance text
-# into both and nothing else. So the reference was read off the document, stored
-# on the import record, and then not carried to the one field that would have
-# used it.
+# A pair is proposed at PROPOSE_THRESHOLD, which is 0.15, so a same-day pair
+# clears it on timing alone and is proposed without any reference. What a
+# reference changes is the outcome: it sets `explicit`, which is the only thing
+# that lets a link be **auto-confirmed** instead of left as a weak suggestion.
+# The matcher looks for it in `invoice.notes` and `delivery.comments`, and the
+# importer was writing provenance text into both and nothing else -- so the
+# reference was read off the document, stored on the import record, and then not
+# carried to the one field that would have used it. The client's invoice and its
+# delivery note sat at 0.2 as a proposal among others; they now reach 0.90 and
+# confirm.
 #
 # The case this is for is in the client's own batch: a tax invoice whose
 # delivery-note number appears inside a line description rather than in any
@@ -715,3 +718,90 @@ def test_a_document_with_no_material_lines_still_gets_a_clean_note(db, ctx):
     note = _legacy_note(_Doc(), _Payload())
     assert "Material as printed" not in note
     assert note.startswith("Imported from scanned document")
+
+
+# ---- What an explicit reference must NOT be allowed to do --------------------
+#
+# An explicit reference is the only thing that auto-confirms a link, and the
+# importer now puts the printed row text where the matcher can read it -- so a
+# reference fires more often than it used to. That makes the guards around
+# auto-confirmation worth testing directly rather than assuming.
+#
+# Cross-supplier and cross-project pairs cannot arise at all: the candidate
+# query requires both to be equal, so those are not tested here as auto-confirm
+# cases. What can arise is a delivery note that two invoices both cite, and a
+# delivery already confirmed against one invoice when a second one turns up.
+
+def test_two_invoices_citing_one_delivery_note_do_not_both_confirm(db, ctx):
+    """
+    A part-invoice and a re-issue both quote the same delivery note, and the
+    importer now copies the printed row text into the note -- so both score as
+    explicit. Confirming both would let one delivery settle two invoices.
+    """
+    first = make_invoice(
+        db, ctx, number="INV-RIVAL-1", total=1000.00, days_ago=0,
+        notes="Material as printed on the document: Cement 50kg d/n 60501",
+    )
+    second = make_invoice(
+        db, ctx, number="INV-RIVAL-2", total=1000.00, days_ago=0,
+        notes="Material as printed on the document: Cement 50kg d/n 60501",
+    )
+    delivery = make_delivery(db, ctx, reference="60501", days_ago=0,
+                             lines=[("Cement 50kg", 10)])
+    db.commit()
+
+    links = svc.propose_for_delivery(db, delivery.id, auto_confirm_explicit=True)
+    confirmed = [l for l in links if l.status == svc.LINK_CONFIRMED]
+    assert len(links) >= 2, f"both rivals should be proposed: {links}"
+    assert not confirmed, (
+        "two invoices citing one delivery note were auto-confirmed: "
+        f"{[(str(l.invoice_id), l.status) for l in links]}"
+    )
+
+
+def test_a_delivery_already_confirmed_elsewhere_does_not_auto_confirm_again(db, ctx):
+    """
+    One delivery can legitimately be billed by two invoices, so a second link
+    must not be *refused* -- it must stay a proposal for a person to decide.
+    Auto-confirming it would quietly let the same delivered materials settle
+    twice.
+    """
+    first = make_invoice(
+        db, ctx, number="INV-SEQ-1", total=1000.00, days_ago=0,
+        notes="Material as printed on the document: Cement 50kg d/n 60502",
+    )
+    delivery = make_delivery(db, ctx, reference="60502", days_ago=0,
+                             lines=[("Cement 50kg", 10)])
+    db.commit()
+    svc.propose_for_delivery(db, delivery.id, auto_confirm_explicit=True)
+    db.commit()
+
+    second = make_invoice(
+        db, ctx, number="INV-SEQ-2", total=500.00, days_ago=0,
+        notes="Material as printed on the document: Cement 50kg d/n 60502",
+    )
+    db.commit()
+    links = svc.propose_for_delivery(db, delivery.id, auto_confirm_explicit=True)
+
+    new_link = [l for l in links if l.invoice_id == second.id]
+    assert new_link, f"the second invoice should still be proposed: {links}"
+    assert new_link[0].status == svc.LINK_PROPOSED, (
+        "a second invoice was auto-confirmed against a delivery that is already "
+        f"confirmed elsewhere: {new_link[0].status}"
+    )
+
+
+def test_conflicting_purchase_orders_are_evidence_against(db, ctx):
+    """Two documents naming different purchase orders argue against the pair."""
+    po_a = make_po(db, ctx, "PO-CONF-A")
+    po_b = make_po(db, ctx, "PO-CONF-B")
+    invoice = make_invoice(db, ctx, number="INV-CONF-1", total=1000.00, days_ago=0)
+    invoice.purchase_order_id = po_a.id
+    delivery = make_delivery(db, ctx, reference="60503", days_ago=0,
+                             lines=[("Cement 50kg", 10)], po_id=po_b.id)
+    db.commit()
+
+    score = svc.score_pair(db, invoice, delivery)
+    names = {s.name for s in score.signals}
+    assert "shared_purchase_order" in names, names
+    assert score.penalty > 0, score

@@ -47,6 +47,7 @@ from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Iterable, Optional
 
+from sqlalchemy import and_, not_, or_
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, NotFoundError, ValidationError
@@ -351,16 +352,55 @@ def _decided_pairs(db: Session, *, invoice_id=None, delivery_id=None) -> set[tup
     return {(i, d) for i, d in q.all()}
 
 
+def _has_confirmed_link(
+    db: Session, *, invoice_id: uuid.UUID, delivery_id: uuid.UUID,
+) -> bool:
+    """
+    Is either of these two documents already confirmed against something else?
+
+    Asked of both ends, because the exposure runs both ways: an invoice already
+    settled by one delivery note should not silently absorb a second, and a
+    delivery note already billed by one invoice should not silently settle
+    another. The pair being considered is excluded, so re-running the matcher
+    over a link that is already confirmed does not count itself.
+    """
+    return db.query(
+        db.query(InvoiceDeliveryLink)
+        .filter(
+            InvoiceDeliveryLink.status == LINK_CONFIRMED,
+            or_(
+                InvoiceDeliveryLink.invoice_id == invoice_id,
+                InvoiceDeliveryLink.delivery_id == delivery_id,
+            ),
+            not_(and_(
+                InvoiceDeliveryLink.invoice_id == invoice_id,
+                InvoiceDeliveryLink.delivery_id == delivery_id,
+            )),
+        )
+        .exists()
+    ).scalar()
+
+
 def _rank(scored: list[tuple[object, Score]]) -> list[tuple[object, Score, bool]]:
     """
     Order candidates and mark the ambiguous ones.
 
     Two candidates within AMBIGUITY_MARGIN of each other cannot be told
     apart by the evidence, so both are marked and neither is auto-confirmed.
-    An explicit reference is exempt: a document that names another document
-    is not in competition with one that merely resembles it.
+
+    An explicit reference is exempt from that -- but only while it is the
+    **only** explicit candidate. The original rule said a document that names
+    another document is not in competition with one that merely resembles it,
+    which is true and is not the whole story: it is very much in competition
+    with a second document that names the same thing. A part-invoice and a
+    re-issue both quoting one delivery note are two facts that cannot both be
+    acted on, and the importer now copies the printed row text into the field
+    the matcher reads, so that pair arises more often than it used to. Two
+    references to the same document is ambiguity, and ambiguity stays a
+    proposal.
     """
     ordered = sorted(scored, key=lambda pair: pair[1].total, reverse=True)
+    explicit_count = sum(1 for _, score in ordered if score.explicit)
     out = []
     for index, (target, score) in enumerate(ordered):
         rival = None
@@ -368,9 +408,10 @@ def _rank(scored: list[tuple[object, Score]]) -> list[tuple[object, Score, bool]
             rival = ordered[1][1]
         elif index > 0:
             rival = ordered[0][1]
+        exempt = score.explicit and explicit_count == 1
         ambiguous = bool(
             rival is not None
-            and not score.explicit
+            and not exempt
             and abs(rival.total - score.total) < AMBIGUITY_MARGIN
         )
         out.append((target, score, ambiguous))
@@ -510,9 +551,23 @@ def _propose(
             score=score, ambiguous=ambiguous, actor_id=actor_id,
         )
         # Auto-confirmation is for facts only: the documents name each other,
-        # nothing else came close, and the caller asked for it.
+        # nothing else came close, the caller asked for it -- and neither
+        # document is already committed to something else.
+        #
+        # That last condition is the one that was missing. One delivery note
+        # can legitimately be billed by two invoices, so a second link must not
+        # be refused; but confirming it automatically lets the same delivered
+        # materials settle twice, with nobody having looked. The reference is
+        # still a fact, so the link is still raised -- as a proposal, for a
+        # person to decide. A reference now fires far more often than it used
+        # to, because the importer copies the printed row text into the field
+        # the matcher reads, which is exactly why this needs a guard rather
+        # than trust.
+        already_committed = _has_confirmed_link(
+            db, invoice_id=inv_id, delivery_id=del_id,
+        )
         if (auto_confirm_explicit and score.explicit and not ambiguous
-                and link.status == LINK_PROPOSED):
+                and not already_committed and link.status == LINK_PROPOSED):
             _mark(db, link, LINK_CONFIRMED, actor_id,
                   notes="Confirmed automatically: the documents reference each other.")
         results.append(link)

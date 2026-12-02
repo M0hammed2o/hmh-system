@@ -182,9 +182,15 @@ ingestion service against a disposable staging database.
 
 The two wrong cross-pairings are left as 0.30 proposals rather than confirmed.
 
-Getting there meant closing a four-layer gap: the matcher requires an explicit
-reference (0.60 against a 0.75 threshold, with every other signal summing to
-0.45); the importer wrote only provenance text into the two fields it reads; the
+Getting there meant closing a four-layer gap. **One correction to how this was
+first described:** the matcher proposes any pair reaching 0.15, so a same-day
+pair clears that on timing alone and is proposed without a reference — 0.75 is
+a description-similarity threshold inside one signal, not the proposal
+threshold. What a reference changes is that it sets `explicit`, the only thing
+that lets a link be **auto-confirmed** instead of left as a weak suggestion
+among others. The client's pair sat at 0.2 as a proposal; it now reaches 0.90
+and confirms. The other three layers stand: the importer wrote only provenance
+text into the two fields it reads; the
 cleaned description is cut before the reference, which on the client's own
 invoice sits inside the line text; and the extraction mapping hardcoded
 `"stock_code": None` and dropped unknown keys, so the parser's work never
@@ -304,6 +310,30 @@ explains what the review decides and why nothing guessed.
 
 ## 12. Production deployment baseline
 
+> ### The live site is broken right now, and merging PR #12 caused it
+>
+> Merging PR #12 **auto-deployed the frontend** from `main` — the served bundle
+> changed from `index-Ca5OKqwA.js` to `index-Bwl28sdx.js` — and the **backend
+> was not deployed**. It is still on `4232d83`, 473 paths, verified after the
+> merge.
+>
+> So the live frontend calls four routes the live backend does not serve:
+> `invoice-po-links`, `invoiced-position`, `purchase-orders/match` and
+> `boq-financial-position`. Each returns 404. This is the same class of failure
+> as the morning's skew, reintroduced by the merge.
+>
+> **Deploying the backend fixes it**, and that deploy also runs 0086–0088, so
+> take the backup first and follow the sequence below.
+>
+> Two of this section's open questions are answered by that, with evidence
+> rather than a dashboard:
+>
+> - **Vercel production auto-deploys from `main`: yes.** The bundle changed
+>   after the merge.
+> - **Render auto-deploy: no, or not tracking `main`.** The backend was
+>   unchanged roughly four hours later.
+
+
 | | Running | Established by |
 |---|---|---|
 | Frontend (Vercel, `app.hmhgroup.co.za`) | `4232d83` at the time of checking | response headers; served chunks call three routes `main` has and none of the nine that exist only after it |
@@ -342,26 +372,67 @@ resolve the revision the database is stamped with — `Can't locate revision
 identified by '0088'` — and because `startCommand` is
 `alembic upgrade head && uvicorn`, **uvicorn never starts.**
 
-The tested path, verified end to end:
+**The recommended rollback is a revert build, not a stamp.** The stamp
+procedure works mechanically and was tested, but it is now documented as a last
+resort, because it costs three things:
 
-1. `alembic stamp 0085` using the **new** code or image. Only it can resolve
-   0088. This touches no tables.
-2. Deploy the previous release. Its release step now sees its own head, no-ops
-   and exits 0 — confirmed.
-3. Leave the 0086–0088 objects in place. Every added column is nullable or
-   carries a default, so inserts that omit them succeed.
+- It makes the recorded revision **lie** — the database would say 0085 while
+  physically carrying 0088's table and columns, and `/health/db` would report
+  "in sync" and be wrong.
+- It drops the **company-access enforcement**: `users.company_scope` defaults to
+  `ALL_COMPANIES` at the column level and the narrowing lives in the new
+  `create_user`, so every account created while rolled back gets group-wide
+  access.
+- It drops the **credit-note accounting**: the old build cannot read
+  `credit_note_allocations`, so a part-credited invoice reads at full value on
+  every screen.
 
-**Two consequences the schema does not prevent.** `users.company_scope` defaults
-to `ALL_COMPANIES` at the column level with the narrowing in the new
-`create_user`, so an account created during a rollback window gets group-wide
-access and needs reviewing afterwards. And the old code has no knowledge of
-`credit_note_allocations`, so an invoice part-credited after the upgrade reads at
-its full value — overstating what is owed, which is the safer direction, but a
-figure that moves on rollback is worth knowing.
+The revert build instead: branch from the released commit, revert only the
+offending commits, **leave `alembic/versions/` alone** so the build still knows
+0088 and `upgrade head` is a no-op, keep the company-scoping and credit-reading
+code unless the fault is in them, and deploy it forward like any other release.
+The version row stays true, migrations stay resolvable, and the rollback is
+reviewable as a diff instead of performed under pressure. Tag the release so
+there is an unambiguous commit to branch from.
 
-`alembic downgrade 0085` is **not** the rollback: it drops
-`credit_note_allocations` and destroys every allocation recorded since. Full plan
-in `docs/RELEASE_PLAN_0088.md`.
+Never: `alembic downgrade 0085` in production (it **drops**
+`credit_note_allocations`), changing the recorded revision as routine recovery,
+or point-in-time recovery for a code problem. Full procedure in
+`docs/RELEASE_PLAN_0088.md`.
+
+## 13a. Matching safeguards
+
+Because the importer now copies the printed row text into the field the matcher
+reads, an explicit reference fires far more often than it used to — so the
+guards around automatic confirmation were tested directly rather than assumed.
+Two gaps were found and closed:
+
+- **A delivery note already confirmed against one invoice could be
+  auto-confirmed against a second.** One delivery can legitimately be billed by
+  two invoices, so the second link is not refused — but confirming it with
+  nobody looking lets the same delivered materials settle twice. It now stays a
+  proposal.
+- **Two invoices citing the same delivery note could both confirm.** The
+  ambiguity rule exempted any explicit reference, on the reasoning that a
+  document naming another is not in competition with one that merely resembles
+  it. True, and not the whole story: it is very much in competition with a
+  second document naming the same thing. An explicit reference is now exempt
+  only while it is the **only** one.
+
+Already safe, and now pinned by tests: cross-supplier and cross-project pairs
+cannot arise at all, because the candidate query requires both to be equal; and
+two documents naming **different** purchase orders carry a 0.30 penalty as
+evidence against the pair.
+
+A correction to how this was first described: the proposal threshold is 0.15,
+not 0.75 — so a same-day pair is proposed on timing alone, without any
+reference. What a reference changes is that it sets `explicit`, the only thing
+that permits automatic confirmation. Reference-free pairs therefore remain
+discoverable as proposals for manual reconciliation, which is the behaviour
+wanted.
+
+The legitimate case still confirms: the journey is 20 of 20 with these guards
+in place.
 
 ## 14. CI verification
 
@@ -402,6 +473,9 @@ repository.
 
 ## 16. What needs you
 
+0. **Deploy the backend — this is costing something right now.** The live site
+   is 404-ing four routes because the merge deployed the frontend and not the
+   backend. Back up first; the deploy runs 0086–0088.
 1. **Rotate the administrator password**, following §10 in order — the flag
    first. Needs your authorisation; not done.
 2. **Decide the production OCR route** — Docker image or vision provider.
