@@ -34,6 +34,27 @@ def _ocr_provider() -> str:
     return (settings.OCR_PROVIDER or "local").lower()
 
 
+def _cloud_ocr_enabled() -> bool:
+    """Whether an outbound OCR provider may be called."""
+    return _ocr_provider() == "google_vision"
+
+
+def _local_ocr_allowed() -> bool:
+    """
+    Whether tesseract may be used.
+
+    ``OCR_PROVIDER=disabled`` means "make no outbound OCR calls" -- which is
+    why render.test.yaml sets it, under a comment saying outbound
+    integrations stay off. It used to return early before the local engine
+    was reached, so on the TEST deployment, the very instance meant for
+    measuring extraction accuracy, a scanned PDF could not be read at all.
+    Local OCR is a subprocess on the same host and sends nothing anywhere,
+    so "disabled" no longer disables it. ``OCR_PROVIDER=none`` turns OCR off
+    altogether for the cases that really want that.
+    """
+    return _ocr_provider() != "none"
+
+
 def _resolve_credentials_path(raw: str) -> str:
     """
     Resolve GOOGLE_APPLICATION_CREDENTIALS to an absolute path.
@@ -98,12 +119,59 @@ def _prepare_credentials() -> None:
         os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = abs_path
 
 
+def extract_text_via_google_vision_bytes(content: bytes, media_type: str = "image/png") -> str:
+    """
+    Run DOCUMENT_TEXT_DETECTION over one page **image**.
+
+    Separate from the path-based helper because the distinction matters:
+    ``document_text_detection`` accepts an image, and handing it PDF bytes
+    produces "Bad image data" rather than a credentials or quota error. The
+    PDF branch above rasterises first and calls this per page.
+
+    Returns "" on any failure and never raises — a cloud OCR problem must
+    degrade to the local engine, not fail the ingest.
+    """
+    if not content:
+        return ""
+    if not media_type.startswith("image/"):
+        logger.warning(
+            "google vision was handed %s; it reads images only. Rasterise the "
+            "page first.", media_type,
+        )
+        return ""
+    try:
+        from google.cloud import vision  # type: ignore
+
+        _prepare_credentials()
+        if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+            logger.warning(
+                "Google Vision credentials not available — set "
+                "GOOGLE_CREDENTIALS_JSON (Render) or "
+                "GOOGLE_APPLICATION_CREDENTIALS (local)."
+            )
+            return ""
+
+        client_v = vision.ImageAnnotatorClient()
+        response = client_v.document_text_detection(image=vision.Image(content=content))
+        if response.error.message:
+            logger.warning("Vision API error: %s", response.error.message)
+            return ""
+        return response.full_text_annotation.text or ""
+    except ImportError:
+        logger.debug("google-cloud-vision not installed — falling back to local OCR")
+        return ""
+    except Exception as exc:                            # noqa: BLE001 - degrade
+        logger.warning("Google Vision extraction failed: %s", exc)
+        return ""
+
+
 def extract_text_via_google_vision(file_path: str) -> str:
     """
-    Extract text from an image or PDF using Google Cloud Vision DOCUMENT_TEXT_DETECTION.
-    Returns empty string on any error — never raises.
-    OCR_PROVIDER must be "google_vision" and GOOGLE_APPLICATION_CREDENTIALS must point
-    to a valid service-account JSON file (or inline JSON string).
+    Extract text from an image file using Google Cloud Vision.
+
+    Kept for the image branch and for existing callers. A PDF must go
+    through the rasterising path instead; see
+    ``extract_text_via_google_vision_bytes``.
     """
     try:
         from google.cloud import vision  # type: ignore
@@ -509,22 +577,19 @@ def extract_document_text(file_path: str) -> tuple[str, str]:
 
         # No text found — PDF is scanned (or empty); try OCR
         logger.info("pdf ocr_fallback=required file=%s", os.path.basename(file_path))
-        if _ocr_provider() == "disabled":
+        if not _local_ocr_allowed() and not _cloud_ocr_enabled():
             return ("", "OCR_NOT_AVAILABLE")
-        vision_attempted = False
-        if _ocr_provider() == "google_vision":
-            vision_attempted = True
-            text = extract_text_via_google_vision(file_path)
-            if text.strip():
-                return (text, "OCR_EXTRACTED")
-            # Vision failed — fall through to local tesseract
-        # Local OCR over rendered pages.
+
+        # Rasterise once, then offer the same page images to whichever engine
+        # is configured.
         #
-        # This runs through pdf_render_service rather than calling fitz inline, so
-        # the page is rotation-corrected before tesseract sees it. The client's
-        # batch contains sideways scans whose PDF /Rotate attribute reads 0 — the
-        # rotation is in the pixels — and OCR on a sideways page returns confident
-        # nonsense rather than an obvious failure.
+        # Rendering goes through pdf_render_service rather than calling fitz
+        # inline, so the page is rotation-corrected before any engine sees
+        # it. The client's batch contains sideways scans whose PDF /Rotate
+        # attribute reads 0 — the rotation is in the pixels — and OCR on a
+        # sideways page returns confident nonsense rather than an obvious
+        # failure. One of the twenty is rotated 270 degrees and yields 1380
+        # characters once righted, against nothing before.
         from app.services import pdf_render_service as _render
 
         try:
@@ -540,6 +605,26 @@ def extract_document_text(file_path: str) -> tuple[str, str]:
 
         if not rendered.pages:
             return ("", "EXTRACTION_FAILED")
+
+        vision_attempted = False
+        if _cloud_ocr_enabled():
+            vision_attempted = True
+            # Page images, not the PDF itself. document_text_detection takes
+            # an image; handed PDF bytes it answers "Bad image data" for
+            # every document, which is what it had been doing on all twenty
+            # of the client's scans — a wasted call per document and a log
+            # line that reads like a credentials problem.
+            chunks = [
+                extract_text_via_google_vision_bytes(page.image_bytes, page.media_type)
+                for page in rendered.pages
+            ]
+            text = "\n".join(c for c in chunks if c)
+            if text.strip():
+                return (text, "OCR_EXTRACTED")
+            # Vision found nothing — fall through to local tesseract.
+
+        if not _local_ocr_allowed():
+            return ("", "OCR_FAILED" if vision_attempted else "OCR_NOT_AVAILABLE")
 
         combined, ocr_warnings = _render.ocr_pages(rendered.pages)
         if combined.strip():
@@ -562,17 +647,18 @@ def extract_document_text(file_path: str) -> tuple[str, str]:
 
     elif ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif"}:
         # Google Vision first (if configured)
-        if _ocr_provider() == "google_vision":
+        if _cloud_ocr_enabled():
             text = extract_text_via_google_vision(file_path)
             if text.strip():
                 return (text, "OCR_EXTRACTED")
             # Vision configured but returned empty — try local tesseract as fallback
-            text = extract_text_from_image(file_path)
-            if text.strip():
-                return (text, "OCR_EXTRACTED")
+            if _local_ocr_allowed():
+                text = extract_text_from_image(file_path)
+                if text.strip():
+                    return (text, "OCR_EXTRACTED")
             # Both Vision and local OCR returned nothing
             return ("", "OCR_FAILED")
-        elif _ocr_provider() == "disabled":
+        if not _local_ocr_allowed():
             return ("", "OCR_NOT_AVAILABLE")
 
         text = extract_text_from_image(file_path)
@@ -1188,10 +1274,20 @@ def parse_payment_proof_text(text: str) -> dict:
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
-def extract_document_data(file_path: str, document_type: str = "OTHER") -> dict:
+def extract_document_data(
+    file_path: str,
+    document_type: str = "OTHER",
+    raw_text: Optional[str] = None,
+    status: Optional[str] = None,
+) -> dict:
     """
-    Full pipeline: extract text → parse fields → return structured result.
+    Full pipeline: extract text -> parse fields -> return structured result.
     Never raises. Always returns the output shape.
+
+    `raw_text` lets a caller that has already read the document pass the text
+    in. Without it this re-ran the whole extraction, so a scanned PDF was
+    rasterised and OCR'd twice per ingest -- about nine seconds of work
+    repeated for no new information.
     """
     result: dict = {
         "status":        "FAILED",
@@ -1228,7 +1324,10 @@ def extract_document_data(file_path: str, document_type: str = "OTHER") -> dict:
     }
 
     try:
-        raw_text, status = extract_document_text(file_path)
+        if raw_text is None:
+            raw_text, status = extract_document_text(file_path)
+        elif status is None:
+            status = "EXTRACTED" if raw_text.strip() else "FAILED"
         result["raw_text"] = raw_text
         result["status"]   = status
 

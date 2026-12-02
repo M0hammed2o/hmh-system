@@ -125,11 +125,11 @@ def test_the_buco_quote_that_says_no_goods_to_be_supplied():
 # ── The types that already worked must keep working ──────────────────────────
 
 def test_a_real_tax_invoice_is_still_a_tax_invoice():
-    """Quarryside 85956, R577.32 — a genuine liability. #11's pair."""
+    """Quarryside 40156, R577.32 — a genuine liability. #11's pair."""
     text = """
         QUARRYSIDE AGGREGATES
         TAX INVOICE
-        Invoice No: 85956
+        Invoice No: 40156
         VAT Reg No: 4990000033
         Your Order No: PO-117
         TOTAL DUE 577.32

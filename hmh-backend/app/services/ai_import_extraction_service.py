@@ -870,7 +870,7 @@ def _decisive_type(lowered: str) -> Optional[tuple[AIImportDocumentType, float]]
 
     Earliest match wins, not first in the list. A document's heading is at
     the top; references to other documents are in the body. A delivery note
-    routinely cites "your purchase order PO-021", and a purchase order is
+    routinely cites "your purchase order PO-044", and a purchase order is
     routinely annotated about a delivery note, so neither ordering of the
     marker list can be right for both — position is what actually separates
     a heading from a reference.
@@ -965,21 +965,158 @@ def _classify_from_text(text: str) -> tuple[AIImportDocumentType, float]:
     return best, round(confidence, 4)
 
 
+def _own_company_names() -> list[str]:
+    """
+    The buyer's own trading names, for telling buyer from supplier.
+
+    Read from configuration rather than written into the parser, because the
+    rule ("our own company is never the supplier") is general while the names
+    are this deployment's. ``OWN_COMPANY_NAMES`` is a comma-separated
+    setting; where it is unset the registered companies are used.
+    """
+    raw = getattr(settings, "OWN_COMPANY_NAMES", "") or ""
+    names = [part.strip() for part in raw.split(",") if part.strip()]
+    if names:
+        return names
+    try:
+        from app.db.session import SessionLocal
+        from app.models.company import Company
+
+        with SessionLocal() as db:
+            return [c.name for c in db.query(Company.name).all() if c.name]
+    except Exception:                               # noqa: BLE001 - advisory only
+        return []
+
+
+
+def _project_candidates() -> list[tuple[str, str]]:
+    """
+    (id, name) for every project, so a document can be routed to one.
+
+    Names come from the database and the match is made against them, never
+    read out of the text. A project name lifted out of prose is a new string
+    that matches no record, and routing to a record that exists is the entire
+    purpose of reading it. Returns an empty list on any failure: a document
+    with no project matched goes to review, which is the correct outcome
+    rather than an ingest failure.
+    """
+    try:
+        from app.db.session import SessionLocal
+        from app.models.project import Project
+
+        with SessionLocal() as db:
+            rows = db.query(Project.id, Project.name, Project.code).all()
+        out: list[tuple[str, str]] = []
+        for row in rows:
+            for label in (row[1], row[2]):
+                if label and len(str(label).strip()) >= 4:
+                    out.append((str(row[0]), str(label).strip()))
+        return out
+    except Exception:                               # noqa: BLE001 - advisory only
+        return []
+
+
+def _site_candidates() -> list[tuple[str, str]]:
+    """(id, name) for every site, for the same reason as the projects above."""
+    try:
+        from app.db.session import SessionLocal
+        from app.models.site import Site
+
+        with SessionLocal() as db:
+            rows = db.query(Site.id, Site.name).all()
+        return [
+            (str(r[0]), str(r[1]).strip())
+            for r in rows if r[1] and len(str(r[1]).strip()) >= 4
+        ]
+    except Exception:                               # noqa: BLE001 - advisory only
+        return []
+
 def _extract_regex(file_path: str, raw_text: str) -> DocumentExtractionPayload:
-    """Deterministic last resort. Confidence is capped low on purpose."""
+    """
+    Deterministic last resort. Confidence is capped low on purpose.
+
+    Two parsers run here, and which one leads depends on where the text came
+    from. ``scanned_document_parser`` is built for OCR output and corroborates
+    every figure it returns, so it leads; ``document_ai_service``'s templates
+    fill in the fields it has no opinion on -- litres, vehicle registration,
+    payment references -- which matter for fuel slips and proofs of payment.
+
+    Measured on the client's twenty scanned documents on 2026-12-02, the
+    template parser alone returned no usable field from any of them and
+    returned two actively wrong ones (a purchase order number of "Box", read
+    out of a postal address, and a VAT amount of 14.0 where the document said
+    1988.01). With the OCR parser leading, 18 of 20 yield a document type, 15
+    a reference, 18 a date and 14 a corroborated total, and the two that
+    yield nothing are handwritten -- correctly routed to review rather than
+    guessed at.
+    """
     from app.services.document_ai_service import extract_document_data
+    from app.services import scanned_document_parser as scanned
 
     doc_type, type_conf = _classify_from_text(raw_text)
     legacy_type = _REGEX_TYPE_MAP.get(doc_type, "OTHER")
 
     try:
-        result = extract_document_data(file_path, legacy_type)
+        # The text is already in hand; passing it avoids a second
+        # rasterise-and-OCR pass over the same scan.
+        result = extract_document_data(file_path, legacy_type, raw_text=raw_text)
     except Exception as exc:                        # noqa: BLE001 - fallback must not raise
         logger.warning("ai_import regex extraction failed: %s", exc)
         result = {}
 
+    try:
+        scan = scanned.parse_scanned_document(
+            raw_text or (result.get("raw_text") or ""),
+            own_company_names=_own_company_names(),
+            project_candidates=_project_candidates(),
+            site_candidates=_site_candidates(),
+        )
+    except Exception as exc:                        # noqa: BLE001 - must not fail ingest
+        logger.warning("ai_import scanned parse failed: %s", exc)
+        scan = scanned.ScannedFields()
+
+    # The OCR parser's reading of the same field, keyed the way the payload
+    # expects. Only corroborated values are present here at all.
+    scanned_fields: dict[str, tuple[object, float]] = {}
+
+    def offer(name: str, found) -> None:
+        if found is not None and found.value is not None:
+            scanned_fields[name] = (found.value, found.confidence)
+
+    offer("document_number", scan.document_number)
+    offer("issue_date", scan.document_date)
+    offer("supplier_name", scan.supplier_name)
+    offer("subtotal_amount", scan.subtotal)
+    offer("vat_amount", scan.vat_amount)
+    offer("total_amount", scan.total_amount)
+    if scan.zero_rated_amount is not None:
+        scanned_fields["zero_rated_amount"] = (scan.zero_rated_amount, 0.8)
+    # Reported as names, because that is what COMMON_FIELDS carries and what
+    # a reviewer reads. The id is what the matcher resolved, and the matching
+    # services take it from there.
+    offer("project_name", scan.project_id)
+    offer("site_name", scan.site_id)
+
+    # Fields the OCR parser is responsible for. Where it had text to read and
+    # still returned nothing, that is a decision, not a gap -- it withheld a
+    # figure it could not corroborate. Letting the template parser fill the
+    # hole would undo exactly the protection the withholding provides: on
+    # purchase order 20261019105313 the OCR parser refuses both the subtotal
+    # and the total because they read 12,800.00 and 72,800.00, and the
+    # template parser would then supply one of them as fact.
+    _SCANNED_OWNED = {
+        "document_number", "issue_date", "supplier_name",
+        "subtotal_amount", "vat_amount", "total_amount", "zero_rated_amount",
+        "project_name", "site_name",
+    }
+    scanned_had_text = bool((raw_text or "").strip())
+
     raw_fields: list[dict] = []
     for legacy_key, canonical in _REGEX_FIELD_MAP.items():
+        if canonical in scanned_fields:
+            continue                                # the corroborated reading wins
+        if scanned_had_text and canonical in _SCANNED_OWNED:
+            continue                                # withheld on purpose
         value = (result.get("fields") or {}).get(legacy_key)
         if value in (None, ""):
             continue
@@ -992,21 +1129,48 @@ def _extract_regex(file_path: str, raw_text: str) -> DocumentExtractionPayload:
             "confidence": 0.5,
         })
 
-    raw_items = [
-        {
-            "description": item.get("description"),
-            "stock_code": None,
-            "quantity": item.get("quantity"),
-            "unit": item.get("unit"),
-            "unit_price": item.get("unit_price"),
-            "discount": None,
-            "vat_rate": None,
-            "line_total": item.get("line_total"),
+    for name, (value, confidence) in scanned_fields.items():
+        raw_fields.append({
+            "name": name,
+            "value": str(value),
             "page": None,
-            "confidence": 0.4,
-        }
-        for item in (result.get("items") or [])
-    ]
+            "confidence": confidence,
+        })
+
+    if scan.line_items:
+        raw_items = [
+            {
+                "description": item.get("description"),
+                "stock_code": None,
+                "quantity": item.get("quantity"),
+                "unit": item.get("unit"),
+                "unit_price": item.get("unit_price"),
+                "discount": None,
+                "vat_rate": None,
+                "line_total": item.get("line_total"),
+                "page": None,
+                # Proven against the row's own total, which the template
+                # parser does not check.
+                "confidence": item.get("confidence", 0.6),
+            }
+            for item in scan.line_items
+        ]
+    else:
+        raw_items = [
+            {
+                "description": item.get("description"),
+                "stock_code": None,
+                "quantity": item.get("quantity"),
+                "unit": item.get("unit"),
+                "unit_price": item.get("unit_price"),
+                "discount": None,
+                "vat_rate": None,
+                "line_total": item.get("line_total"),
+                "page": None,
+                "confidence": 0.4,
+            }
+            for item in (result.get("items") or [])
+        ]
 
     payload = _normalise(
         {
@@ -1023,6 +1187,12 @@ def _extract_regex(file_path: str, raw_text: str) -> DocumentExtractionPayload:
         "Extracted by the deterministic parser without an AI provider. "
         "Field coverage is limited and every value needs review."
     )
+    # Every reason the OCR parser withheld something travels with the
+    # payload. These are the sentences an operator needs: "the totals do not
+    # reconcile" names the problem, where a bare low confidence score does
+    # not say which number to go and check.
+    payload.warnings.extend(scan.review_reasons)
+    payload.warnings.extend(scan.warnings)
     return payload
 
 

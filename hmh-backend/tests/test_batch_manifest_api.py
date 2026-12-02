@@ -159,7 +159,7 @@ def test_the_summary_counts_what_matters(db, client):
         {"file_name": "q2.pdf", "type": T.QUOTATION,
          "fields": {"document_number": "Q2", "total_amount": "20.00"}},
         {"file_name": "inv.pdf", "type": T.SUPPLIER_INVOICE,
-         "fields": {"document_number": "85956", "total_amount": "577.32"}},
+         "fields": {"document_number": "40156", "total_amount": "577.32"}},
     ])
 
     data = client.get(

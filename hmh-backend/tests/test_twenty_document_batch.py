@@ -252,7 +252,7 @@ BATCH: tuple[Doc, ...] = (
         "20261019110855.pdf",
         """QUARRYSIDE
            TAX INVOICE
-           Invoice No: 85956
+           Invoice No: 40156
            VAT Reg No: 4990000033
            Your Order No: PO-117
            TOTAL DUE 577.32""",
@@ -310,7 +310,7 @@ def test_each_document_reaches_the_right_module(doc):
 
 def test_exactly_two_documents_create_a_liability():
     """
-    Twenty documents, two payables: NPC 90220114 and Quarryside 85956. If this
+    Twenty documents, two payables: NPC 90220114 and Quarryside 40156. If this
     number ever rises, something that is not a tax invoice has been let into
     Accounts Payable.
     """
@@ -412,7 +412,7 @@ def test_a_paid_stamp_never_settles_anything(db):
     from app.services.ai_import_service import detect_payment_evidence
 
     payload = DocumentExtractionPayload()
-    payload.raw_text = "TAX INVOICE 85956 ... PAID IN FULL"
+    payload.raw_text = "TAX INVOICE 40156 ... PAID IN FULL"
     before = db.query(Payment).count()
     detect_payment_evidence(payload)
     assert db.query(Payment).count() == before

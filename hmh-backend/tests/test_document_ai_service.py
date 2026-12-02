@@ -381,16 +381,71 @@ class TestGoogleVisionOCR:
             result = extract_text_via_google_vision("/nonexistent/path/invoice.png")
         assert result == ""
 
-    def test_disabled_provider_returns_not_available(self, tmp_path, monkeypatch):
-        """OCR_PROVIDER=disabled → extract_document_data returns OCR_NOT_AVAILABLE for images."""
-        monkeypatch.setattr("app.services.document_ai_service._ocr_provider", lambda: "disabled")
+    def test_disabled_provider_suppresses_the_cloud_but_not_local_ocr(
+        self, tmp_path, monkeypatch
+    ):
+        """
+        OCR_PROVIDER=disabled means "make no outbound OCR calls".
 
+        It used to mean "do no OCR at all", which is not what it is set for:
+        render.test.yaml sets it under a comment saying outbound integrations
+        stay off, and the consequence was that the TEST deployment -- the
+        instance whose whole purpose is measuring extraction accuracy --
+        could not read a scanned document at all. Local tesseract is a
+        subprocess on the same host and sends nothing anywhere, so it keeps
+        running. OCR_PROVIDER=none is the setting that turns OCR off.
+        """
+        monkeypatch.setattr(
+            "app.services.document_ai_service._ocr_provider", lambda: "disabled"
+        )
+        from app.services.document_ai_service import (
+            _cloud_ocr_enabled, _local_ocr_allowed,
+        )
+
+        assert _cloud_ocr_enabled() is False
+        assert _local_ocr_allowed() is True
+
+        # Not a real PNG, so local OCR cannot read it either; the point is
+        # that it was *attempted* rather than short-circuited, which shows up
+        # as OCR_FAILED instead of OCR_NOT_AVAILABLE.
         img_file = tmp_path / "scan.png"
         img_file.write_bytes(b"\x89PNG\r\n\x1a\n")
 
         from app.services.document_ai_service import extract_document_data
         result = extract_document_data(str(img_file), "INVOICE")
+        assert result["status"] in ("OCR_FAILED", "EXTRACTION_FAILED", "OCR_EXTRACTED")
+        assert result["status"] != "OCR_NOT_AVAILABLE"
+
+    def test_provider_none_turns_ocr_off_entirely(self, tmp_path, monkeypatch):
+        """The setting for "do no OCR", now that `disabled` no longer means it."""
+        monkeypatch.setattr(
+            "app.services.document_ai_service._ocr_provider", lambda: "none"
+        )
+        from app.services.document_ai_service import (
+            _cloud_ocr_enabled, _local_ocr_allowed, extract_document_data,
+        )
+
+        assert _cloud_ocr_enabled() is False
+        assert _local_ocr_allowed() is False
+
+        img_file = tmp_path / "scan.png"
+        img_file.write_bytes(b"\x89PNG\r\n\x1a\n")
+        result = extract_document_data(str(img_file), "INVOICE")
         assert result["status"] == "OCR_NOT_AVAILABLE"
+
+    def test_a_pdf_is_never_handed_to_the_image_only_vision_api(self):
+        """
+        document_text_detection reads images. Handed PDF bytes it answers
+        "Bad image data", which it was doing for every one of the client's
+        twenty scans: a wasted provider call per document and a log line
+        that reads like a credentials problem.
+        """
+        from app.services.document_ai_service import (
+            extract_text_via_google_vision_bytes,
+        )
+
+        assert extract_text_via_google_vision_bytes(b"%PDF-1.4", "application/pdf") == ""
+        assert extract_text_via_google_vision_bytes(b"", "image/png") == ""
 
     def test_validate_ocr_setup_disabled(self, monkeypatch):
         """validate_ocr_setup returns ready=True for disabled provider."""
@@ -821,35 +876,43 @@ class TestExtractDocumentDataNewTypes:
             assert key in result["fields"], f"Missing field: {key}"
 
     def test_ocr_extracted_status_propagated(self, tmp_path, monkeypatch):
-        """When OCR is used on an image, status is OCR_EXTRACTED (not EXTRACTED)."""
-        from unittest.mock import MagicMock, patch
-        import sys
+        """
+        When OCR reads an image, the status is OCR_EXTRACTED and not EXTRACTED.
 
+        This used to pass only by accident, and the accident was another
+        test's side effect. It patched `google.cloud.vision` into
+        `sys.modules` and patched `_prepare_credentials` to a no-op -- but
+        `extract_text_via_google_vision` checks
+        `os.environ["GOOGLE_APPLICATION_CREDENTIALS"]` *before* it touches the
+        client, and with `_prepare_credentials` stubbed out nothing sets it.
+        So the test passed only when some earlier test in the run had called
+        the real `_prepare_credentials()` and left that variable behind, and
+        the `sys.modules` patch never mattered either way: the real
+        `google.cloud.vision` is installed here, so `from google.cloud import
+        vision` resolves the genuine module.
+
+        Adding test files to this suite changed the collection order, the
+        earlier test stopped running first, and this one started failing --
+        looking like a regression in work that had not touched it.
+
+        It is now self-sufficient: it stubs the OCR call itself, which is what
+        the assertion is actually about. Reaching Vision's client is covered
+        by TestGoogleVisionOCR.
+        """
         img_file = tmp_path / "invoice.png"
         img_file.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
 
         monkeypatch.setattr(
-            "app.services.document_ai_service._prepare_credentials", lambda: None
-        )
-        monkeypatch.setattr(
             "app.services.document_ai_service._ocr_provider", lambda: "google_vision"
         )
+        monkeypatch.setattr(
+            "app.services.document_ai_service.extract_text_via_google_vision",
+            lambda path: "Invoice No: INV-OCR-001\nTotal Due: R5000.00",
+        )
 
-        mock_v = MagicMock()
-        mock_resp = MagicMock()
-        mock_resp.error.message = ""
-        mock_resp.full_text_annotation.text = "Invoice No: INV-OCR-001\nTotal Due: R5000.00"
-        mock_v.ImageAnnotatorClient.return_value.document_text_detection.return_value = mock_resp
-        mock_v.Image.return_value = MagicMock()
-        mock_gc = MagicMock()
-        mock_gc.vision = mock_v
-
-        with patch.dict(sys.modules, {
-            "google": MagicMock(), "google.cloud": mock_gc, "google.cloud.vision": mock_v,
-        }):
-            result = extract_document_data(str(img_file), "INVOICE")
-
-        assert result["status"] in ("OCR_EXTRACTED", "NEEDS_REVIEW")
+        result = extract_document_data(str(img_file), "INVOICE")
+        assert result["status"] == "OCR_EXTRACTED", result["status"]
+        assert "INV-OCR-001" in result["raw_text"]
 
 
 class TestAmountMatchTolerance:

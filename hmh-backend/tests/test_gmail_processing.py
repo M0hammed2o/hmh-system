@@ -92,14 +92,29 @@ def gp_setup(db, client):
     return dict(owner_id=owner["id"], tok=tok)
 
 
-def _seed_email(db, subject="INV-001 Test", has_attachments=False):
+def _seed_email(
+    db,
+    subject="INV-001 Test",
+    has_attachments=False,
+    body_snippet="Please find attached invoice for MR-DEMO-001.",
+):
+    """
+    Seed an incoming email.
+
+    `body_snippet` is a parameter because the matcher reads it. gmail.py
+    builds `combined_text = raw_text + body_text` before looking for a
+    material request reference, so the email body is as much an input as the
+    attachment is -- and this default body names MR-DEMO-001. A test that
+    means "nothing anywhere references an MR" has to pass a clean body as
+    well as clean attachment content.
+    """
     from app.models.incoming_email import IncomingEmail
     now = datetime.now(timezone.utc)
     e = IncomingEmail(
         id=uuid.uuid4(),
         from_email="supplier@example.com",
         subject=subject,
-        body_snippet="Please find attached invoice for MR-DEMO-001.",
+        body_snippet=body_snippet,
         received_at=now,
         has_attachments=has_attachments,
         processed_status="UNPROCESSED",
@@ -287,9 +302,24 @@ class TestMRMatching:
             os.unlink(path)
 
     def test_no_mr_reference_returns_no_reference(self, client, db, gp_setup):
+        """
+        Nothing anywhere references a material request.
+
+        The email body has to be clean too, not just the attachment.
+        gmail.py scans `raw_text + body_text` together, and the default
+        fixture body names MR-DEMO-001 -- so this test used to assert
+        NO_REFERENCE while the matcher was correctly finding the reference in
+        the body and correctly reporting NOT_FOUND, because no such material
+        request exists in the test database. The expectation was stale, not
+        the behaviour.
+        """
         tok   = gp_setup["tok"]
-        email = _seed_email(db, has_attachments=True)
-        content = b"Invoice No: INV-999\nSome random text without any MR number\nTotal: R1000"
+        email = _seed_email(
+            db,
+            has_attachments=True,
+            body_snippet="Please find attached invoice for your records.",
+        )
+        content = b"Invoice No: INV-999\nSome random text without any reference\nTotal: R1000"
 
         with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
             f.write(content); path = f.name
@@ -302,6 +332,45 @@ class TestMRMatching:
             assert r.status_code == 200
             mr_match = r.json()["data"]["results"][0]["mr_match"]
             assert mr_match["status"] == "NO_REFERENCE"
+            assert mr_match["mr_number"] is None
+        finally:
+            os.unlink(path)
+
+    def test_a_reference_in_the_email_body_is_found_when_the_attachment_has_none(
+        self, client, db, gp_setup
+    ):
+        """
+        The behaviour the stale expectation was hiding, now asserted.
+
+        Suppliers routinely write the order reference in the covering email
+        and leave it off the invoice itself. Reading only the attachment
+        would lose the one link between the document and the order, so
+        gmail.py scans both -- and reports NOT_FOUND, with the reference it
+        found, when no such material request exists. That is a different
+        outcome from NO_REFERENCE and needs a different response from the
+        operator: one is "this document mentions an order we do not have",
+        the other is "this document mentions no order at all".
+        """
+        tok   = gp_setup["tok"]
+        email = _seed_email(
+            db,
+            has_attachments=True,
+            body_snippet="Please find attached invoice for MR-NOSUCH-999.",
+        )
+        content = b"Invoice No: INV-998\nNo order reference printed\nTotal: R2000"
+
+        with tempfile.NamedTemporaryFile(suffix=".txt", delete=False) as f:
+            f.write(content); path = f.name
+
+        try:
+            _seed_attachment(db, email.id, path)
+            db.commit()
+
+            r = client.post(f"/api/v1/gmail/incoming/{email.id}/process", headers=auth(tok))
+            assert r.status_code == 200
+            mr_match = r.json()["data"]["results"][0]["mr_match"]
+            assert mr_match["status"] == "NOT_FOUND"
+            assert mr_match["mr_number"] == "MR-NOSUCH-999"
         finally:
             os.unlink(path)
 

@@ -36,6 +36,8 @@ degrade to the next strategy, never fail the ingest.
 from __future__ import annotations
 
 import io
+import os
+import shutil
 import logging
 from dataclasses import dataclass, field
 from typing import Optional
@@ -52,6 +54,17 @@ MAX_PAGES = 60
 # Per-image cap after encoding. The provider's own limit is far higher; this is
 # about not posting 40 MB when 2 MB reads identically.
 MAX_IMAGE_BYTES = 4 * 1024 * 1024
+
+# Ceiling on the *sum* of the page images handed to one provider request.
+#
+# MAX_IMAGE_BYTES caps a single page. Nothing capped the total, so a 60-page
+# scan could in principle assemble 240 MB of PNG -- against a provider
+# request limit of 32 MB, and base64 inflates whatever we send by 4/3. The
+# request would be refused after all the rendering work was done, and the
+# failure would read as a provider error rather than "this document is too
+# big, split it". 18 MB of raw image is ~24 MB encoded, which leaves room
+# for the prompt and the JSON envelope.
+MAX_TOTAL_IMAGE_BYTES = 18 * 1024 * 1024
 # Longest edge the provider down-samples to anyway. Sending more costs tokens
 # and buys nothing.
 MAX_EDGE_PX = 1568
@@ -88,10 +101,63 @@ class RenderResult:
     page_count: Optional[int] = None      # total in the document, before capping
     truncated: bool = False
     warnings: list[str] = field(default_factory=list)
+    failed_pages: list[int] = field(default_factory=list)   # 1-based
+    budget_exhausted: bool = False
 
     @property
     def rendered(self) -> int:
         return len(self.pages)
+
+    @property
+    def total_image_bytes(self) -> int:
+        return sum(len(p.image_bytes) for p in self.pages)
+
+    @property
+    def complete(self) -> bool:
+        """
+        Every page of the document was rendered, and none failed.
+
+        This is the flag a posting decision must consult. A financial total
+        read off pages 1-60 of a 73-page document, or off a document whose
+        page 4 failed to rasterise, is not the document's total -- the
+        missing page may carry further line items, a discount, or a second
+        VAT block. Posting from an incomplete render is how a supplier
+        balance silently goes wrong, so callers route these to review
+        instead. See `incompleteness_reason` for what to tell the user.
+        """
+        return (
+            not self.truncated
+            and not self.budget_exhausted
+            and not self.failed_pages
+            and self.page_count is not None
+            and self.rendered == self.page_count
+        )
+
+    @property
+    def incompleteness_reason(self) -> Optional[str]:
+        """Why this render must not be posted from, in a sentence, or None."""
+        if self.complete:
+            return None
+        bits: list[str] = []
+        if self.truncated:
+            bits.append(
+                f"only the first {self.rendered} of {self.page_count} pages were rendered"
+            )
+        if self.budget_exhausted:
+            bits.append(
+                f"the page images reached the {MAX_TOTAL_IMAGE_BYTES // (1024 * 1024)} MB "
+                f"request ceiling after {self.rendered} page(s)"
+            )
+        if self.failed_pages:
+            listed = ", ".join(str(n) for n in self.failed_pages)
+            bits.append(f"page(s) {listed} could not be rendered")
+        if not bits and self.page_count is not None and self.rendered != self.page_count:
+            bits.append(f"{self.rendered} of {self.page_count} pages were rendered")
+        return (
+            "; ".join(bits)
+            + ". Totals read from a partial document are not the document's totals, "
+            "so this needs review or splitting rather than posting."
+        )
 
 
 # ── Availability ──────────────────────────────────────────────────────────────
@@ -139,6 +205,71 @@ def _pillow():
         ) from exc
 
 
+# Where the binary might be, in order of authority. TESSERACT_CMD first so a
+# deployment can state it outright; then PATH; then the places the standard
+# installers use, because "installed but not on PATH" is the normal outcome of
+# the Windows installer and of a container that puts it somewhere deliberate.
+_TESSERACT_FALLBACKS = (
+    r"C:\Program Files\Tesseract-OCR\tesseract.exe",
+    r"C:\Program Files (x86)\Tesseract-OCR\tesseract.exe",
+    "/usr/bin/tesseract",                 # Debian/Ubuntu, incl. our Dockerfile
+    "/usr/local/bin/tesseract",           # built from source, Homebrew on Intel
+    "/opt/homebrew/bin/tesseract",        # Homebrew on Apple silicon
+)
+
+_resolved_cmd: Optional[str] = None
+_resolve_attempted = False
+
+
+def _resolve_tesseract() -> Optional[str]:
+    """
+    Locate the binary once and tell pytesseract where it is.
+
+    pytesseract defaults to the bare name "tesseract" and shells out, so it
+    works only when the binary is on PATH of the *serving process* -- which is
+    not the same PATH as the shell someone installed it from. Pointing
+    `tesseract_cmd` at a resolved absolute path removes that coupling, and
+    makes TESSERACT_CMD the single thing a deployment has to set when the
+    binary lives somewhere unusual.
+    """
+    global _resolved_cmd, _resolve_attempted
+    if _resolve_attempted:
+        return _resolved_cmd
+    _resolve_attempted = True
+
+    candidates: list[str] = []
+    explicit = os.environ.get("TESSERACT_CMD", "").strip()
+    if explicit:
+        candidates.append(explicit)
+    found = shutil.which("tesseract")
+    if found:
+        candidates.append(found)
+    candidates.extend(_TESSERACT_FALLBACKS)
+
+    for candidate in candidates:
+        if candidate != explicit and not os.path.isfile(candidate):
+            # An explicit setting is tried even if the path looks wrong, so the
+            # resulting error names what was configured instead of silently
+            # falling through to a different binary than the one asked for.
+            continue
+        try:
+            import pytesseract            # type: ignore
+            pytesseract.pytesseract.tesseract_cmd = candidate
+            pytesseract.get_tesseract_version()
+            _resolved_cmd = candidate
+            logger.info("tesseract resolved to %s", candidate)
+            return _resolved_cmd
+        except Exception as exc:          # noqa: BLE001 - try the next candidate
+            logger.debug("tesseract candidate %s unusable: %s", candidate, exc)
+
+    return None
+
+
+def tesseract_cmd() -> Optional[str]:
+    """The resolved binary path, or None. For diagnostics and the deploy check."""
+    return _resolve_tesseract()
+
+
 def tesseract_available() -> bool:
     """
     True when the tesseract *binary* can actually be run.
@@ -149,12 +280,7 @@ def tesseract_available() -> bool:
     out to is not. Checking the import alone reports OCR as available on a machine
     where every call will raise.
     """
-    try:
-        import pytesseract                # type: ignore
-        pytesseract.get_tesseract_version()
-        return True
-    except Exception:                     # noqa: BLE001 - any failure means unusable
-        return False
+    return _resolve_tesseract() is not None
 
 
 # ── Rotation ──────────────────────────────────────────────────────────────────
@@ -292,6 +418,24 @@ def render_pdf(
                 if shrink:
                     data, media_type, width, height = _shrink_to_limits(data)
 
+                # Stop before overshooting the request ceiling rather than
+                # after: a page added past the limit is work thrown away, and
+                # the caller needs to know the cut happened here, at this page
+                # number, so it can tell the user where to split.
+                if (
+                    result.pages
+                    and result.total_image_bytes + len(data) > MAX_TOTAL_IMAGE_BYTES
+                ):
+                    result.budget_exhausted = True
+                    result.warnings.append(
+                        f"Stopped after page {result.rendered}: the page images "
+                        f"reached the "
+                        f"{MAX_TOTAL_IMAGE_BYTES // (1024 * 1024)} MB that one "
+                        f"extraction request can carry. Split the document at "
+                        f"page {result.rendered + 1} and import the halves."
+                    )
+                    break
+
                 result.pages.append(
                     RenderedPage(
                         page_number=index + 1,
@@ -306,6 +450,7 @@ def render_pdf(
                 )
             except Exception as exc:      # noqa: BLE001 - keep the other pages
                 logger.warning("page %d could not be rendered: %s", index + 1, exc)
+                result.failed_pages.append(index + 1)
                 result.warnings.append(f"Page {index + 1} could not be rendered: {exc}")
     finally:
         doc.close()
@@ -403,7 +548,12 @@ def capability_report() -> dict:
     return {
         "rasterisation": raster,
         "local_ocr": tess,
+        # The resolved absolute path, so a deployment that thinks it installed
+        # OCR can see which binary -- if any -- the serving process found.
+        "local_ocr_binary": tesseract_cmd(),
         "pillow": _has_pillow(),
+        "max_pages": MAX_PAGES,
+        "max_total_image_mb": MAX_TOTAL_IMAGE_BYTES // (1024 * 1024),
         "summary": _capability_summary(raster, tess),
     }
 

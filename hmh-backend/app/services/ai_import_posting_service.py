@@ -1311,7 +1311,12 @@ def post_receipt(
     _rows_before = _written_row_count(db, "invoice", project_id)
     posting = _claim(db, document, "invoice", actor.id, snapshot)
     try:
-        invoice = invoice_service.create_invoice(db, project_id, data, actor.id)
+        # commit=False: the purchase and its settlement are one transaction.
+        # See Safeguard 4 below for why that matters more here than anywhere
+        # else in this module.
+        invoice = invoice_service.create_invoice(
+            db, project_id, data, actor.id, commit=False
+        )
     except ConflictError as exc:
         _release(
             db, posting.id, str(exc), entity_type=posting.entity_type,
@@ -1336,22 +1341,28 @@ def post_receipt(
 
     # ── Safeguard 4: the purchase and its settlement are one unit ───────────
     #
-    # A savepoint cannot do this, and the first version of this code wrongly
-    # claimed it could. `invoice_service.create_invoice` ends with db.commit(),
-    # so by the time a payment failure is visible the invoice is already
-    # durable; `payment_service.create_payment` commits too, straight through
-    # any enclosing begin_nested(). Wrapping the pair in a savepoint rolls back
-    # nothing and makes the error message a lie.
+    # This is now one database transaction, which is what it should always
+    # have been. It could not be before: both `create_invoice` and
+    # `create_payment` ended with db.commit(), so by the time a payment
+    # failure was visible the invoice was already durable, and a savepoint
+    # around the pair rolled back nothing while making the error message a
+    # lie. Both now take `commit=False`, and this function commits once.
     #
-    # So the pair is made atomic by **compensation** instead: if the payment
-    # cannot be written, the invoice created moments earlier in this same
-    # request is deleted again. That matters more for a receipt than for any
-    # other document here — the money has already left the till, so a purchase
-    # recorded without its payment is an unpaid payable for a settled purchase,
-    # and the next person to see it pays it a second time.
+    # It matters more for a receipt than for any other document here. The
+    # money has already left the till, so a purchase recorded without its
+    # payment is an unpaid payable for a settled purchase, and the next person
+    # to see it pays it a second time.
     #
-    # `_attach_source` is deliberately deferred until after the payment
-    # succeeds, so compensation has only the invoice row to undo.
+    # The compensation path below is kept as a fallback rather than deleted.
+    # One transaction handles the two failures that matter -- an exception,
+    # and the process dying, which the database rolls back when the connection
+    # drops -- but `create_invoice` calls into alerting and supplier
+    # resolution, and if anything down there ever commits, the invoice becomes
+    # durable again and wants undoing. The fallback checks whether the row
+    # actually survived rather than assuming either way.
+    #
+    # `_attach_source` stays after the payment, so the compensating delete has
+    # only the invoice row to undo if it is ever needed.
     try:
         payment = payment_service.create_payment(
             db, project_id,
@@ -1371,8 +1382,9 @@ def post_receipt(
                 ),
             ),
             actor.id,
+            commit=False,
         )
-    except Exception as exc:                        # noqa: BLE001 - compensated, then reported
+    except Exception as exc:                        # noqa: BLE001 - rolled back, then reported
         _undo_receipt_invoice(db, invoice, posting, project_id, _rows_before, exc)
 
     _attach_source(db, document, AttachmentEntity.INVOICE, invoice.id)
@@ -1405,9 +1417,17 @@ def _undo_receipt_invoice(
     """
     Undo the invoice a receipt created, after its payment failed. Always raises.
 
-    Compensation rather than rollback, because there is nothing left to roll
-    back: `create_invoice` has already committed by the time the payment is
-    attempted. See the comment at the call site.
+    Rollback first, then check. Since the receipt path became one transaction
+    -- `create_invoice` and `create_payment` both take `commit=False` and
+    `_complete` commits once -- the rollback is normally the whole of the
+    undo: the invoice was never durable, the query below finds nothing, and
+    there is nothing to delete.
+
+    The delete stays because it costs one query and covers the case the
+    transaction cannot. `create_invoice` calls into supplier resolution and
+    alerting, and if anything down there ever commits, the invoice becomes
+    durable again and wants removing. Checking whether the row actually
+    survived is cheaper than reasoning about whether it could have.
 
     If the compensating delete itself fails, that is said plainly with the
     invoice number in it. A half-written financial state that nobody is told
