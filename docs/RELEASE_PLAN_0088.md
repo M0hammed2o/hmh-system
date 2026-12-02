@@ -81,27 +81,95 @@ If Render auto-deploy is on and tracking `main`, merging PR #12 starts step 2 by
 itself. Confirm which, because the skew earlier the same day means the answer is
 not obvious.
 
-## Rollback
+## Rollback — corrected, and tested
 
-**The database downgrade is not the rollback.** `downgrade 0085` is tested and
-works on a disposable copy, and dropping `credit_note_allocations` destroys
-every credit allocation recorded since the upgrade. Treat it as a development
-tool.
+An earlier version of this document said the previous code "runs against the
+0088 schema unchanged, because the schema is additive". **That is wrong, and
+testing it is what showed why.**
 
-The rollback that is safe:
+`startCommand` is `alembic upgrade head && uvicorn`. Run the *old* code against
+a database at 0088 and Alembic cannot resolve the revision the database is
+stamped with, because `0088` does not exist in the old code's `versions/`
+directory:
 
-1. **Roll back the application**, both services, by redeploying `4232d83`. The
-   0086–0088 schema is additive, so the previous code runs against it unchanged:
-   it does not know about the new table or columns and does not read them.
-2. **Leave the schema at 0088.** A forward-only schema with rolled-back code is
-   a normal, supported state here, and it is the state that loses nothing.
-3. **Recover the database only if the data is wrong**, not because the code is.
-   That means point-in-time recovery to just before the upgrade, which also
-   discards everything written since — so it is the last resort, and it is why
-   step 1 of the deployment is a backup.
+```
+ERROR [alembic.util.messaging] Can't locate revision identified by '0088'
+FAILED: Can't locate revision identified by '0088'
+```
 
-The practical consequence: an application problem costs a redeploy, and only a
-data problem costs a restore.
+The `&&` means `uvicorn` never starts. **Redeploying the previous release
+against a 0088 database does not degrade — it fails to boot.** Additive schema
+changes say nothing about this, because the obstacle is the version table, not
+the columns.
+
+### The tested rollback
+
+Three steps, in this order. Verified end to end on a disposable copy at 0088:
+
+1. **Stamp the version back, using the *new* code or image.** Only the new code
+   can resolve 0088, so only it can rewrite the marker:
+
+   ```
+   alembic stamp 0085
+   ```
+
+   This touches no tables. It writes one row in `alembic_version`.
+
+2. **Deploy the previous release.** Its `alembic upgrade head` now sees 0085,
+   which *is* its head, so the release step is a no-op and exits 0 — confirmed,
+   exit code 0 — and `uvicorn` starts.
+
+3. **Leave the 0086–0088 objects in place.** `credit_note_allocations`,
+   `invoices.credit_reason`, `invoices.involves_stock_return` and
+   `users.company_scope` all stay. The old code does not reference them, and
+   every one is safe for inserts that omit it:
+
+   | Column | Nullable | Default |
+   |---|---|---|
+   | `invoices.credit_reason` | yes | none |
+   | `invoices.involves_stock_return` | no | `false` |
+   | `users.company_scope` | no | `'ALL_COMPANIES'` |
+
+Rolling forward again is `alembic upgrade head` with the new code, which
+re-applies nothing: 0086–0088 are guarded by `IF NOT EXISTS` and
+`pg_constraint` checks, so they find their work already done.
+
+### Two consequences of rolling back that the schema does not prevent
+
+Both were asked about directly and both are real:
+
+- **The old code re-opens the company-access default.** `users.company_scope`
+  defaults to `'ALL_COMPANIES'` at the column level, and the narrowing lives in
+  the new `create_user` — not in the schema. So an account created while rolled
+  back gets group-wide access, exactly as before this release. **Any account
+  created during a rollback window needs reviewing afterwards**, and the review
+  endpoint this release adds is what finds them.
+- **The old code reads a credited invoice as fully outstanding.** It has no
+  knowledge of `credit_note_allocations`, so an invoice part-credited after the
+  upgrade reads at its full value on the invoice screen and the dashboard. That
+  **overstates** what is owed rather than understating it, which is the safer
+  direction, but a figure that moves when the application rolls back needs
+  saying out loud. Credit notes captured before this release still net the old
+  way, through `credits_invoice_id`, which the old code does read.
+
+### Not the rollback
+
+- **`alembic downgrade 0085` is not it.** It works on a disposable copy and it
+  **drops `credit_note_allocations`**, destroying every credit allocation
+  recorded since the upgrade. It also cannot be run by the old code at all,
+  for the same reason step 1 exists. Development tool only.
+- **Point-in-time recovery is the last resort**, not the first. It discards
+  everything written since the restore point, so it is for a *data* problem,
+  not a code problem. Which is why step 1 of the deployment is a backup.
+
+### PostgreSQL version
+
+`0087` and `0088` both use `UNIQUE … NULLS NOT DISTINCT`, which needs
+PostgreSQL 15 or later. That is **already proven for this database** rather
+than assumed: migration **0084 uses the same syntax and is applied in
+production** — the production database is at 0085 — so had the server been
+older, 0084 would have failed when it ran. `0069` uses it too. No new version
+requirement is introduced by this release.
 
 ## What could go wrong, and what it would look like
 
