@@ -1,0 +1,230 @@
+# Financial integrity audit — commits 53cf450 and c137523
+
+Written for: whoever reviews or maintains the procurement reconciliation code.
+
+An independent review of the invoice line-item, reconciliation, credit-note,
+receipt and statement code, looking specifically for defects that produce a
+wrong number in a supplier's balance or on a VAT return. Fifteen findings: three
+critical, seven important, five minor. **Eight are fixed here**; the rest are
+recorded with a judgement about why they were left.
+
+Two of the three criticals were introduced by the work under review. One was
+introduced by the receipt safeguards added the same day, which is a useful
+reminder that a safeguard written in a hurry is still new code.
+
+Each fix has a regression test in `tests/test_audit_fixes.py` named for the
+finding. Where a test could plausibly be vacuous the fix was reverted and the
+test confirmed to fail — recorded below as **proven**.
+
+---
+
+## Fixed
+
+### 1. CRITICAL — `_release()` called with two required arguments missing
+
+`ai_import_posting_service._settle_existing_invoice` called
+`_release(db, posting.id, str(exc), entity_type=...)`, but `_release` declares
+`project_id` and `count_before` keyword-only with no defaults.
+
+The error path therefore raised `TypeError` instead of the intended refusal. A
+receipt whose payment failed gave the operator an unhandled 500, and because the
+claim row had already been committed and was now never released, **every
+subsequent retry of that document was refused as already-posted**. The receipt
+became permanently unpostable.
+
+Found by an AST sweep of all fourteen call sites; thirteen passed all three
+arguments and one passed one. The test is that sweep, so a future call site
+cannot reintroduce it.
+
+### 2. CRITICAL — the receipt "savepoint" could not roll back the invoice
+
+`post_receipt` wrapped its payment in `with db.begin_nested():` and told the
+operator, on failure, that "nothing was saved; retry the import". Both halves
+were false:
+
+* `invoice_service.create_invoice` ends with `db.commit()`, so the invoice was
+  already durable before the savepoint opened;
+* `payment_service.create_payment` also commits, straight through the enclosing
+  savepoint.
+
+So on a payment failure an unpaid payable existed for money that had already
+left the till — **precisely the state the comment said the block prevented** —
+and the operator was told the opposite.
+
+Replaced with explicit compensation: the invoice created moments earlier is
+deleted again, `_attach_source` deferred until after the payment succeeds so
+there is only one row to undo, and if the compensating delete itself fails the
+refusal **names the invoice number** so somebody can find it before it is paid
+twice.
+
+### 3. CRITICAL — over-allocation unchecked while a link was only proposed
+
+All three over-allocation guards in `set_allocations` are gated on
+`link.status == LINK_CONFIRMED`, and `confirm_link` did not re-check. That is
+correct while a link is a proposal — a suggestion that over-claims should be
+correctable, not refused — but it left the ordinary path open:
+
+```
+propose  →  allocate 200 against 50 delivered  →  confirm
+```
+
+Both consequences are silent: the delivery reports `OVER_INVOICED` after the
+fact, and a legitimate second invoice for the remaining quantity is refused
+because 200 is already claimed. Every existing over-allocation test went through
+a helper that created an already-confirmed link, so the proposed path was
+untested.
+
+`assert_allocations_within_limits` now runs in `confirm_link` before the status
+moves, naming both figures. **Proven**: the test fails without it.
+
+### 4. IMPORTANT — every credit note with lines reported a false discrepancy
+
+A credit note's header is negative by convention so that every existing
+`sum(total_amount)` nets it without a special case. Its lines are positive and
+*cannot* be otherwise — `InvoiceItemWrite` constrains quantity to `gt=0` and
+migration 0084 enforces it in the database.
+
+`reconcile_against_header` compared the two directly, so a credit note for
+R1 150.00 reported a `DISCREPANCY` of R2 300.00 — exactly twice its value —
+permanently, in the one state the function documents as never auto-resolvable.
+It silted the review queue with findings that were never real.
+
+`material_position` and `boq_financial_service` already compensated for the same
+asymmetry; this was the one consumer that did not. **Proven**: reverting the fix
+fails the test.
+
+### 5. IMPORTANT — `vat_rate_used` was accepted everywhere and written nowhere
+
+`InvoiceCreate` has carried `vat_rate_used` all along, three callers populated
+it, and the `Invoice(...)` constructor never passed it — so the column fell to
+its `server_default` of 15.00 on every invoice ever created.
+
+That default is load-bearing in the other direction: `_build` passes
+`default_vat_rate=invoice.vat_rate_used` *specifically* so a 14%-era historical
+document is not re-rated at today's rate. The defence never engaged. A 14%
+invoice for R1 140.00 had its lines derived at 15%, producing a false
+`DISCREPANCY` on an arithmetically perfect document and R10.00 of input VAT that
+was never charged. **Proven**: reverting the fix fails the test.
+
+### 6. IMPORTANT — a zero-rated line was left not adding up
+
+A zero-rated line printed with a VAT rate had the VAT correctly zeroed and kept
+its printed VAT-inclusive total, leaving the stored row at excl 1 000.00,
+VAT 0.00, incl 1 150.00. `line_totals` then reported R150.00 of VAT inside the
+inclusive total with R0.00 recorded against it, so a VAT return built off the
+per-treatment breakdown was wrong by that much per line.
+
+The printed-figure rule still holds for every figure there is reason to trust.
+There is no reason to trust this one: it was computed from a VAT amount the same
+document says cannot exist. On a line carrying no VAT the inclusive total is the
+exclusive total, and the substitution is reported.
+
+### 7. IMPORTANT — the reverse matching pass re-admitted credit notes
+
+`rematch_project` excludes credit notes on the forward pass, with the reason
+spelled out: matching one against a delivery note as though it were an invoice
+shows the material as paid for twice. `propose_for_delivery` filtered on supplier
+and project only.
+
+So a credit note whose notes quoted the delivery number — a very ordinary way to
+write one — scored as an explicit reference, and because `rematch_project`
+confirms explicit matches automatically, it was **linked with no human in the
+loop**. The delivery then showed two confirmed links and dropped out of the
+unmatched list.
+
+### 8. IMPORTANT — a failed line capture left an orphaned committed header
+
+`create_external_invoice` calls `create_invoice`, which commits, and then
+`replace_items`, which commits separately. A line failing validation left a
+committed liability with no lines, while the caller — who saw a 400 — believed
+nothing had been saved. The corrected retry then collided with the invoice
+number, so the document could never be captured properly without a manual
+delete.
+
+The header is now removed again, and if that removal fails the error names the
+invoice number rather than leaving it to be discovered.
+
+### 9. IMPORTANT — `boq_item_id` and `site_id` taken from the request unchecked
+
+`_build` goes to real trouble over a line's `project_id` — refusing one from
+another company, and refusing the unknown-company case explicitly — and then
+wrote `boq_item_id` straight from the request. That is the field that actually
+routes money.
+
+A line on project A pointing at project B's BOQ item is counted in A's
+`allocated_to_boq_excl_vat`, because the report scopes its query by the
+*invoice's* project, but dropped from A's per-item listing, which walks only A's
+own BOQ items. The project total and the sum of the rows beneath it then
+disagree — by R48 000 in the reviewer's worked example — with nothing anywhere
+saying why. `site_id` had the same gap.
+
+---
+
+## Recorded, not fixed
+
+### 10. IMPORTANT — a credit note may exceed the invoice it credits
+
+`create_credit_note` validates project and supplier and applies no amount test,
+and `outstanding_on_invoice` never looks at `credits_invoice_id`. A R15 000
+credit against a R11 500 invoice is accepted, leaving it net −R3 500.
+
+**Why not fixed here.** Over-crediting is legitimate in practice — a supplier
+issues a credit covering several invoices and names the largest. Refusing it
+would block real documents, and the right design is probably to let a credit
+note reference several invoices, which is a schema change of its own and beyond
+this scope. The asymmetry the reviewer notes is real and worth resolving
+deliberately: `_settle_existing_invoice` refuses the arithmetically identical
+case for a payment forty lines away.
+
+**Consequence meanwhile.** A credit note does not reduce the outstanding balance
+used by receipt matching, so an invoice part-credited and then paid in full
+shows as part-unpaid. Visible, not silent.
+
+### 11–15. MINOR — recorded with their rationale
+
+* **`LineArithmetic.derived` is computed and discarded.** `compute_line` records
+  which figures came from the supplier and which it derived, and nothing stores
+  it, so a later edit cannot tell them apart. Worth a column; not one to add
+  without deciding what reads it.
+* **`.quantize()` without `ROUND_HALF_UP` in four places** —
+  `convert_quantity` and three sites in `supplier_statement_service`. Banker's
+  rounding on money, a cent per affected line. `invoice_item_service` is correct
+  throughout.
+* **`material_position` does its money arithmetic in `float`** with Python's
+  half-even `round()`. Reporting only, cent-level.
+* **`convert_quantity` truncates to zero across very large unit ratios** (1 g →
+  0.000 tonne), returning 0.0 rather than the documented `None`. No construction
+  material in this system is affected.
+* **A STANDARD line printed with inclusive + VAT but no exclusive never gets an
+  exclusive total**, so `subtotal_excl_vat` understates while `total_incl_vat` is
+  right. `incl − vat` would give it.
+
+---
+
+## Categories the review found clean
+
+Reported here because a clean category is a result:
+
+* **`Decimal(float)` construction and bare `sum().quantize()`** — none. Every
+  `_dec` helper routes through `Decimal(str(value))`, every accumulator is
+  seeded with `Decimal("0")`, and quantize exponents match the column scales
+  throughout (money `0.01` → `NUMERIC(14,2)`, quantity `0.001` →
+  `NUMERIC(14,3)`, rate `0.0001` → `NUMERIC(14,4)`).
+* **Invoice header authority** — clean. The only writers of
+  `invoices.total_amount` are `create_invoice`, `create_credit_note` and a
+  direct human edit through `InvoiceUpdate`. Nothing recomputes the header from
+  the lines.
+* **`Decimal`/`UUID` reaching JSON audit columns** — clean in these files, though
+  `audit_service.write_event` does no sanitising of its own, so the guarantee
+  rests on every caller coercing first. They all do.
+
+## Method and limits
+
+Static review of seven service and model files plus their callers, with three
+claims executed rather than reasoned: an AST sweep of all `_release` call sites,
+a SQLAlchemy 2.0.36 probe of `commit()` inside `begin_nested()`, and two direct
+`compute_line` invocations.
+
+**No finding was reproduced end-to-end through the HTTP API against a live
+database.** The fixes are covered by service-level tests, which is not the same
+as a browser-verified workflow and is not described as one.

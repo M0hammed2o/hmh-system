@@ -458,9 +458,17 @@ def propose_for_delivery(
     return _propose(
         db, invoice=None,
         deliveries=[delivery],
+        # Credit notes are excluded here for the same reason rematch_project
+        # excludes them on the forward pass: matching one against a delivery
+        # note as though it were an invoice shows the material as paid for
+        # twice. The forward pass had the filter and this one did not, so a
+        # credit note whose notes happened to quote the delivery number scored
+        # as an explicit reference and — because rematch_project confirms
+        # explicit matches automatically — was linked with no human in the loop.
         invoices=db.query(Invoice).filter(
             Invoice.supplier_id == delivery.supplier_id,
             Invoice.project_id == delivery.project_id,
+            Invoice.document_kind != "CREDIT_NOTE",
         ).all(),
         actor_id=actor_id, limit=limit, auto_confirm_explicit=auto_confirm_explicit,
     )
@@ -541,11 +549,98 @@ def _get_link(db: Session, link_id: uuid.UUID) -> InvoiceDeliveryLink:
     return link
 
 
+def assert_allocations_within_limits(db: Session, link: InvoiceDeliveryLink) -> None:
+    """
+    Re-check a link's existing allocations against what was delivered and invoiced.
+
+    The over-allocation guards in `set_allocations` are gated on the link
+    already being CONFIRMED, which is right while a link is only a proposal:
+    a suggestion that happens to over-claim should not be refused outright, it
+    should be correctable. But it left a hole on the ordinary path a person
+    actually takes --
+
+        propose  ->  set allocations  ->  confirm
+
+    -- because nothing re-checked the allocations when the status changed. A
+    link could be proposed, allocated 200 bags against 50 delivered, and then
+    confirmed, at which point the over-allocation became real and permanent:
+    the delivery reports OVER_INVOICED after the fact, and a legitimate second
+    invoice for the remaining bags is refused because 200 is already claimed.
+
+    Called by `confirm_link` before the status moves. Raises ValidationError
+    naming both figures, so the fix is obvious from the message.
+    """
+    allocations = (
+        db.query(InvoiceDeliveryAllocation)
+        .filter(InvoiceDeliveryAllocation.link_id == link.id)
+        .all()
+    )
+    if not allocations:
+        return
+
+    # Delivery side: everything claimed against each delivered line, by this
+    # link and by every other confirmed one.
+    by_delivery_item: dict = {}
+    for row in allocations:
+        if row.allocated_quantity is None:
+            continue
+        by_delivery_item.setdefault(row.delivery_item_id, 0.0)
+        by_delivery_item[row.delivery_item_id] += float(row.allocated_quantity)
+
+    for delivery_item_id, requested in by_delivery_item.items():
+        item = db.get(DeliveryItem, delivery_item_id)
+        if item is None:
+            continue
+        received = float(item.quantity_received or 0)
+        claimed_elsewhere = _confirmed_allocated_quantity(
+            db, delivery_item_id, excluding_link_id=link.id
+        )
+        if requested + claimed_elsewhere > received + 1e-6:
+            raise ValidationError(
+                f"This link cannot be confirmed: it allocates {requested:g} of "
+                f"\"{item.description}\", {received:g} was delivered"
+                + (
+                    f", and other confirmed invoices already account for "
+                    f"{claimed_elsewhere:g}"
+                    if claimed_elsewhere else ""
+                )
+                + ". Correct the allocation before confirming it."
+            )
+
+    # Invoice side: the same question from the other document.
+    by_invoice_item: dict = {}
+    for row in allocations:
+        if row.invoice_item_id is None or row.allocated_quantity is None:
+            continue
+        by_invoice_item.setdefault(row.invoice_item_id, 0.0)
+        by_invoice_item[row.invoice_item_id] += float(row.allocated_quantity)
+
+    for invoice_item_id, requested in by_invoice_item.items():
+        invoice_item = db.get(InvoiceItem, invoice_item_id)
+        if invoice_item is None or invoice_item.quantity is None:
+            continue
+        already = _confirmed_invoiced_quantity(
+            db, invoice_item_id, excluding_link_id=link.id
+        )
+        invoiced = float(invoice_item.quantity)
+        if requested + already > invoiced + 1e-6:
+            raise ValidationError(
+                f"This link cannot be confirmed: it reconciles {requested:g} against "
+                f"\"{invoice_item.description}\", which was invoiced for {invoiced:g}"
+                + (f" with {already:g} already reconciled" if already else "")
+                + ". Correct the allocation before confirming it."
+            )
+
+
 def confirm_link(db: Session, link_id: uuid.UUID, actor_id: uuid.UUID) -> InvoiceDeliveryLink:
     """Accept a proposal, or revive one that was rejected by mistake."""
     link = _get_link(db, link_id)
     if link.status == LINK_CONFIRMED:
         raise ConflictError("This invoice and delivery note are already linked.")
+    # The over-allocation guards in set_allocations only bite once a link is
+    # CONFIRMED, so allocations attached while it was a proposal have never
+    # been checked. This is the moment they become real.
+    assert_allocations_within_limits(db, link)
     _mark(db, link, LINK_CONFIRMED, actor_id)
     db.commit(); db.refresh(link)
     return link
@@ -687,7 +782,21 @@ _UNIT_ALIASES: dict[str, str] = {
     "no.": "each", "pc": "each", "pcs": "each", "piece": "each", "pieces": "each",
     "kg": "kg", "kgs": "kg", "kilogram": "kg", "kilograms": "kg",
     "t": "tonne", "ton": "tonne", "tons": "tonne", "tonne": "tonne", "tonnes": "tonne",
-    "mt": "tonne",
+    # "mt" is deliberately absent, and this is not an oversight.
+    #
+    # South African builders' merchants print "MT" for *metres* on timber — this
+    # client's own quotations carry "340.8 MT" of roof batten and "19.2 MT" of
+    # webs — while bulk, aggregate and shipping documents use "MT" for metric
+    # tonnes. Both conventions appear in the same client's paperwork, and the
+    # token alone cannot tell them apart.
+    #
+    # Mapping it to "tonne" (as this table did until the real documents were
+    # read) converts a 340.8 metre batten order into 340 800 kg: a thousandfold
+    # error on a structural material, arrived at silently and with a number
+    # plausible enough to be believed. Leaving it uncanonicalised means it has no
+    # entry in _UNIT_FACTORS and therefore never converts, while two "MT"
+    # quantities still compare to each other as the same unit — which is the only
+    # comparison that is safe without knowing which supplier printed it.
     "g": "g", "gram": "g", "grams": "g",
     "l": "litre", "lt": "litre", "ltr": "litre", "litre": "litre", "litres": "litre",
     "liter": "litre", "liters": "litre",

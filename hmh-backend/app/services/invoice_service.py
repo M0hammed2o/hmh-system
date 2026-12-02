@@ -14,6 +14,10 @@ from app.schemas.invoice import InvoiceCreate, InvoiceUpdate
 from app.services import audit_service
 from app.models.enums import AuditAction, RecordStatus
 
+from app.core.logging_config import get_logger
+
+logger = get_logger(__name__)
+
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from app.schemas.invoice_item import CreditNoteCreate, ExternalInvoiceCreate
 
@@ -86,6 +90,12 @@ def create_invoice(
         subtotal_amount=data.subtotal_amount,
         vat_amount=data.vat_amount,
         total_amount=data.total_amount,
+        # Without this the column falls to its server_default of 15.00 and a
+        # 14%-era historical invoice is silently re-rated at today's rate --
+        # which is exactly what invoice_item_service._build passes
+        # `default_vat_rate=invoice.vat_rate_used` to prevent. The schema has
+        # accepted this field all along; it was simply never stored.
+        vat_rate_used=data.vat_rate_used,
         status="DRAFT",
         captured_by=captured_by_id,
         captured_at=now,
@@ -248,9 +258,37 @@ def create_external_invoice(
 
     reconciliation = None
     if data.items:
-        reconciliation = invoice_item_service.replace_items(
-            db, invoice.id, [i.model_dump() for i in data.items], captured_by_id,
-        )
+        # `create_invoice` has already committed by this point, so a line that
+        # fails validation here would otherwise leave the header standing as a
+        # committed liability with no lines — and the caller, having seen a 400,
+        # believing nothing was saved. The corrected retry then collides with
+        # the invoice number and the document can never be captured properly.
+        #
+        # Nothing can be rolled back, so the header is removed again instead.
+        try:
+            reconciliation = invoice_item_service.replace_items(
+                db, invoice.id, [i.model_dump() for i in data.items], captured_by_id,
+            )
+        except Exception:
+            invoice_number = invoice.invoice_number
+            try:
+                db.rollback()
+                orphan = db.query(Invoice).filter(Invoice.id == invoice.id).first()
+                if orphan is not None:
+                    db.delete(orphan)
+                    db.commit()
+            except Exception:                       # noqa: BLE001 - reported, not hidden
+                db.rollback()
+                logger.exception(
+                    "could not remove invoice %s after its line items failed; it now "
+                    "exists with no lines", invoice_number,
+                )
+                raise ValidationError(
+                    f"The line items could not be saved, and invoice {invoice_number} "
+                    f"could not be removed again. It now exists with no lines — check "
+                    f"it by hand before capturing this document a second time."
+                )
+            raise
 
     # Look for the delivery notes this invoice covers now, not on a screen
     # the user has to find afterwards. Only an unambiguous explicit
