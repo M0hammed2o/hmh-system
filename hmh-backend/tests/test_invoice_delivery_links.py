@@ -805,3 +805,41 @@ def test_conflicting_purchase_orders_are_evidence_against(db, ctx):
     names = {s.name for s in score.signals}
     assert "shared_purchase_order" in names, names
     assert score.penalty > 0, score
+
+
+def test_a_pair_with_no_reference_is_still_discoverable(db, ctx):
+    """
+    Reference-free transactions must stay findable by a person.
+
+    The proposal threshold is 0.15, not the 0.75 an earlier note on this file
+    claimed, so a same-day pair clears it on timing alone and *is* raised --
+    as a proposal, with its reasoning attached, for someone to accept or
+    reject. What a reference adds is `explicit`, and that is the only thing
+    that permits automatic confirmation.
+
+    This is the half of the behaviour worth protecting deliberately: a matcher
+    that only surfaced pairs it could prove would leave every reference-free
+    delivery invisible, and reconciling those by hand is the job the screen
+    exists for.
+    """
+    invoice = make_invoice(db, ctx, number="INV-NOREF-1", total=750.00,
+                           days_ago=0, notes="No reference printed anywhere.")
+    delivery = make_delivery(db, ctx, reference="70701", days_ago=0,
+                             lines=[("Unrelated material", 4)])
+    db.commit()
+
+    score = svc.score_pair(db, invoice, delivery)
+    assert not score.explicit, "this pair must not look explicit"
+    assert score.total >= 0.15, (
+        f"a same-day pair should clear the proposal threshold: {score}"
+    )
+
+    links = svc.propose_for_delivery(db, delivery.id, auto_confirm_explicit=True)
+    mine = [l for l in links if l.invoice_id == invoice.id]
+    assert mine, f"the pair should be raised for manual review: {links}"
+    assert mine[0].status == svc.LINK_PROPOSED, (
+        f"a pair with no reference must not be confirmed automatically: "
+        f"{mine[0].status}"
+    )
+    assert mine[0].method == "scored"
+    assert mine[0].rationale, "a proposal has to carry its reasoning"
