@@ -47,7 +47,7 @@ async function openExternal(page) {
   await page.waitForLoadState("networkidle");
   await page.getByLabel(/^Project$/).selectOption({ label: PROJECT });
   // The tab counts only settle once the project's data has loaded.
-  await expect(page.getByRole("button", { name: /^External invoice$/ }))
+  await expect(page.getByRole("button", { name: /Capture an external supplier invoice/ }))
     .toBeEnabled({ timeout: 30_000 });
   await page.waitForLoadState("networkidle");
 }
@@ -69,7 +69,7 @@ test("the four capture entry points are on the screen", async ({ page }) => {
   // A straightforward external purchase must not need a purchase order
   // raised first, so each of these is one click from the landing screen.
   for (const name of [
-    /^External invoice$/, /^Credit note$/, /^Statement$/,
+    /Capture an external supplier invoice/, /Record a supplier credit note/, /Reconcile a supplier statement/,
     /Search again for matches/,
   ]) {
     await expect(page.getByRole("button", { name })).toBeVisible();
@@ -170,7 +170,7 @@ test("the material position reports returned material from the credit note",
 
 test("capturing an external invoice needs no purchase order", async ({ page }) => {
   await openExternal(page);
-  await page.getByRole("button", { name: /^External invoice$/ }).click();
+  await page.getByRole("button", { name: /Capture an external supplier invoice/ }).click();
 
   const dialog = page.getByRole("dialog", { name: /Capture an external invoice/ });
   await expect(dialog).toBeVisible();
@@ -205,7 +205,7 @@ test("capturing an external invoice needs no purchase order", async ({ page }) =
 
 test("a material line with no figures is refused before saving", async ({ page }) => {
   await openExternal(page);
-  await page.getByRole("button", { name: /^External invoice$/ }).click();
+  await page.getByRole("button", { name: /Capture an external supplier invoice/ }).click();
   const dialog = page.getByRole("dialog", { name: /Capture an external invoice/ });
 
   await dialog.getByLabel(/^Supplier$/).selectOption({ label: "Audit Readymix Supplies" });
@@ -224,7 +224,7 @@ test("a material line with no figures is refused before saving", async ({ page }
 
 test("a statement reconciliation creates nothing", async ({ page }) => {
   await openExternal(page);
-  await page.getByRole("button", { name: /^Statement$/ }).click();
+  await page.getByRole("button", { name: /Reconcile a supplier statement/ }).click();
 
   const dialog = page.getByRole("dialog", { name: /Reconcile a supplier statement/ });
   await expect(dialog.getByText(/Nothing is created, changed or marked as paid/))
@@ -243,7 +243,8 @@ test("a statement reconciliation creates nothing", async ({ page }) => {
   await expect(dialog.getByText(/Not recorded here/)).toBeVisible();
   await expect(dialog.getByText(/posting one would double every line/)).toBeVisible();
   await page.screenshot({ path: `${SHOTS}/10-statement.png`, fullPage: true });
-  await dialog.getByRole("button", { name: /^Close$/ }).click();
+  // Two controls are named Close: the dialog's X and the footer button.
+  await dialog.getByRole("button", { name: /^Close$/ }).last().click();
 });
 
 test("the shortcuts from the invoice and delivery screens reach this one",
@@ -251,7 +252,9 @@ test("the shortcuts from the invoice and delivery screens reach this one",
     // Somebody holding an invoice for externally bought material lands on
     // Invoice Reconciliation first, and that screen is built around a
     // purchase order it does not have.
-    await page.goto("/reconciliation");
+    // /reconciliation is the purchase-order reconciliation list; the proof
+    // pack screen that carries the shortcut is /reconciliation/proof-packs.
+    await page.goto("/reconciliation/proof-packs");
     await page.waitForLoadState("networkidle");
     await page.getByRole("link", { name: /Bought outside the system/ }).click();
     await expect(page.getByRole("heading", { name: /External procurement/ })).toBeVisible();

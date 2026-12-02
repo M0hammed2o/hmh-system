@@ -65,7 +65,13 @@ export default function ExternalProcurementPage() {
   const [dialog, setDialog] = useState<Dialog>(null);
 
   useEffect(() => {
-    void projectsApi.list().then((rows) => {
+    // `.items`, not the response itself: projectsApi.list() returns a page
+    // object. Treating it as an array made projects.map() throw on first
+    // render, so this screen rendered nothing at all -- a blank page, not a
+    // broken control. Every other page in the app reads `.items`; this was
+    // the one that did not.
+    void projectsApi.list().then((page) => {
+      const rows = page.items ?? [];
       setProjects(rows);
       setProjectId((current) => current || rows[0]?.id || "");
     }).catch(() => setError("Could not load projects."));

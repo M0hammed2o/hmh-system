@@ -158,11 +158,80 @@ own BOQ items. The project total and the sum of the rows beneath it then
 disagree — by R48 000 in the reviewer's worked example — with nothing anywhere
 saying why. `site_id` had the same gap.
 
+### 10. CRITICAL — the enum was compared as a string, so no payment counted as settled
+
+Found in review of this very work, not in the commits under audit.
+`str(PaymentStatus.APPROVED)` is `"PaymentStatus.APPROVED"`, not `"APPROVED"`,
+so `.upper()` on it matched nothing. Two places compared it that way:
+`boq_financial_service._payments` and
+`receipt_evidence_service.outstanding_on_invoice`.
+
+Two consequences, and the second is the dangerous one. The BOQ report showed
+**R0 paid on every project**, with the whole invoiced total still outstanding.
+And `outstanding_on_invoice` reported a fully settled invoice as fully
+outstanding — so a second receipt for an invoice already paid would be accepted
+as a *partial payment* against a balance that does not exist. That is exactly
+the duplicate payment the receipt safeguards were written to prevent.
+
+Both now filter on the enum members in SQL, the way
+`supplier_statement_service` already did. The existing test only exercised
+`PENDING`, which passes either way; the four new ones cover `APPROVED` and
+`PAID`, and were **proven** by reverting the fix.
+
+---
+
+### 11. IMPORTANT — a statement line's document number was read into its amount
+
+Found in the browser, not by reading code — which is the argument for running
+the browser suite at all.
+
+`parseStatementLines` matched `^(.*?)[\s,;	]+(-?[\d][\d\s.,]*)$`. The
+reference is lazy and the amount class allows internal whitespace, which it
+must, because a statement prints `5 750.00`. So
+
+    Tax Invoice 85956 <tab> 5 750.00
+
+split as reference `Tax Invoice` and amount `85956 5 750.00`, stripped to
+**859 565 750.00**. A R5 750 line was read as R859 million; the on-screen
+statement total came to R1.86 billion against a R13 168 balance, and the
+reference — now missing its document number — matched no invoice, so a line
+this system *does* hold was reported as not recorded.
+
+Nothing is posted from a statement, so no liability was created. What it
+destroys is the finding the screen exists to produce: an uncaptured invoice
+hiding in a supplier's statement.
+
+The amount is now built from the last whitespace-separated token and extended
+leftward only while the join is a real thousands group — the token to the left
+is one to three digits and the group already collected begins with exactly
+three. `85956` is five digits, so it stays in the reference. Twelve
+representative lines were checked, including comma-decimal, point-decimal,
+thin-space thousands, and a parenthesised credit.
+
+---
+
+### 12. IMPORTANT — the external procurement screen rendered nothing at all
+
+`projectsApi.list()` returns a page object, `{items, total, …}`.
+`ExternalProcurementPage` passed it straight to `setProjects` and then called
+`projects.map(...)`, which throws on first render. The result was a blank
+screen — not a broken control, the whole page. Every other page in the
+application reads `.items`; this was the one that did not.
+
+It is a type error, and the type checker had it: `Argument of type
+'PaginatedProjects' is not assignable to parameter of type
+'SetStateAction<Project[]>'`. It went unseen because `npm run typecheck` runs
+`tsc --noEmit` against the root `tsconfig.json`, which carries `"files": []`
+and only project references — so it checks **nothing at all** and exits 0. See
+the limits section.
+
+---
+
 ---
 
 ## Recorded, not fixed
 
-### 10. IMPORTANT — a credit note may exceed the invoice it credits
+### 13. IMPORTANT — a credit note may exceed the invoice it credits
 
 `create_credit_note` validates project and supplier and applies no amount test,
 and `outstanding_on_invoice` never looks at `credits_invoice_id`. A R15 000
@@ -180,7 +249,7 @@ case for a payment forty lines away.
 used by receipt matching, so an invoice part-credited and then paid in full
 shows as part-unpaid. Visible, not silent.
 
-### 11–15. MINOR — recorded with their rationale
+### 14–18. MINOR — recorded with their rationale
 
 * **`LineArithmetic.derived` is computed and discarded.** `compute_line` records
   which figures came from the supplier and which it derived, and nothing stores
@@ -225,6 +294,26 @@ claims executed rather than reasoned: an AST sweep of all `_release` call sites,
 a SQLAlchemy 2.0.36 probe of `commit()` inside `begin_nested()`, and two direct
 `compute_line` invocations.
 
-**No finding was reproduced end-to-end through the HTTP API against a live
-database.** The fixes are covered by service-level tests, which is not the same
-as a browser-verified workflow and is not described as one.
+**Findings 1 to 10 were not reproduced end-to-end through the HTTP API against
+a live database.** They are covered by service-level tests, which is not the
+same as a browser-verified workflow and is not described as one. Findings 11
+and 12 were found the other way round — in a real browser against a live
+backend, and they are the two the static review could never have produced,
+because neither is visible in the service layer.
+
+### The type check verifies nothing
+
+`npm run typecheck` runs `tsc --noEmit` against the root `tsconfig.json`, which
+contains `"files": []` and two project references. Without `--build`, that
+checks no files and exits 0. Every "tsc clean" claim in this repository's
+history, including the ones made during this work, was therefore vacuous.
+
+Run against the real project — `npx tsc -p tsconfig.app.json --noEmit` — the
+application reports **118 pre-existing type errors** across 30-odd files, two
+of which were finding 12. They are left alone here: fixing 118 errors in files
+unrelated to procurement is not this change's job, and turning the script green
+again would need that done first.
+
+The recommendation is to change the script to `tsc -b --noEmit` or to point it
+at `tsconfig.app.json`, accept the red, and work the list down. Until then the
+check should not be cited as evidence.
