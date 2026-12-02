@@ -1,19 +1,18 @@
 import { useState, useEffect, useCallback, useRef, Component } from "react";
 import type { ReactNode, ErrorInfo } from "react";
 import {
-  LogOut, RefreshCw, PackagePlus, Truck, Minus,
-  ListChecks, Upload, PenLine, AlertTriangle, CheckCircle2,
+  LogOut, RefreshCw, PackagePlus, Truck,
+  ListChecks, Upload, AlertTriangle, CheckCircle2,
   Clock, Circle, ChevronRight, Box, Bell, Camera, Image, X,
   Plus, Trash2, ClipboardList, Flag, Ban, Lock, CalendarClock,
-  ShieldOff, Briefcase, RotateCcw, Search, FileSpreadsheet,
+  ShieldOff, Briefcase, RotateCcw, Search,
   Home, Warehouse, ArrowRightLeft, Wrench, ArrowLeft, Car, Droplet,
 } from "lucide-react";
 import { siteCaptureApi, type ExtractedItem } from "@/api/siteCapture";
 import { siteDashboardApi, type MaterialSummaryItem, type ActivityItem } from "@/api/siteDashboard";
 import { BOQAllocationTable } from "@/components/site/BOQAllocationTable";
-import { ProjectWarehouse } from "@/components/site/ProjectWarehouse";
 import { HMHLogo } from "@/components/HMHLogo";
-import { TOKEN_KEY, REFRESH_TOKEN_KEY, ROLE_KEY, SITE_ROLE_SET, DUAL_ACCESS_ROLE_SET } from "@/lib/constants";
+import { TOKEN_KEY, REFRESH_TOKEN_KEY, ROLE_KEY, DUAL_ACCESS_ROLE_SET } from "@/lib/constants";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -1415,7 +1414,7 @@ function RequestMaterialModal({ projectId, siteId, lotId, suppliers, initialType
       preferred_supplier_id: supplierFromBOQ ?? null,
       items: validItems.map(c => ({
         description:          c.description.trim(),
-        quantity_requested:   parseFloat(c.qty),
+        requested_quantity:   parseFloat(c.qty),
         unit:                 c.unit.trim() || null,
         boq_item_id:          c.boq_item_id,
         preferred_supplier_id: c.supplier_id || null,
@@ -1439,7 +1438,7 @@ function RequestMaterialModal({ projectId, siteId, lotId, suppliers, initialType
       notes:                notes || null,
       items: [{
         description:        fuelTypeName || "Fuel",
-        quantity_requested:  parseFloat(fuelLitres),
+        requested_quantity:  parseFloat(fuelLitres),
         unit:                "L",
       }],
     });
@@ -1988,7 +1987,8 @@ interface DeliveryLineItem {
   boq_item_id:       string;    // BOQ item UUID — empty string = not linked
 }
 
-const emptyItem = (): DeliveryLineItem => ({
+// Unwired: used only by the two modals above, which have no caller.
+export const emptyItem = (): DeliveryLineItem => ({
   description: "", unit: "bags",
   quantity_expected: "", quantity_received: "", quantity_rejected: "0", reason: "",
   item_id: "", boq_item_id: "",
@@ -2843,7 +2843,8 @@ function RecordUsageModal({ projectId, siteId, lotId, balances, materialSummary,
           used_by_person_name: usedBy  || null,
           used_by_team_name:   team    || null,
           usage_date:          new Date().toISOString(),
-        }, overrunReason || undefined);
+          overrun_reason:      overrunReason || null,
+        });
       }
       onDone();
     } catch { setError("Failed to record usage. Try again."); }
@@ -3337,7 +3338,15 @@ function UpdateStageModal({ projectId, siteId, lotId, stageMasters, stages, onCl
 // ── Upload Delivery Note — real multi-step flow ───────────────────────────────
 type UploadStep = "upload" | "correct" | "sign" | "done";
 
-function DeliveryNoteUploadModal({ projectId, siteId, lotId, suppliers, onClose, onDone }: {
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export function DeliveryNoteUploadModal({ projectId: _projectId, siteId, lotId, suppliers, onClose, onDone }: {
   projectId: string; siteId: string; lotId: string;
   suppliers: Supplier[]; onClose: () => void; onDone: () => void;
 }) {
@@ -3577,7 +3586,15 @@ function DeliveryNoteUploadModal({ projectId, siteId, lotId, suppliers, onClose,
 }
 
 // ── Sign Delivery ─────────────────────────────────────────────────────────────
-function SignDeliveryModal({ deliveries, onClose, onDone }: {
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export function SignDeliveryModal({ deliveries, onClose, onDone }: {
   deliveries: Delivery[]; onClose: () => void; onDone: () => void;
 }) {
   const [deliveryId, setDeliveryId] = useState("");

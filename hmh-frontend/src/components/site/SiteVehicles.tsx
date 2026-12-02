@@ -10,7 +10,7 @@
 import { useEffect, useState, useRef } from "react";
 import {
   Car, Wrench, Droplet, ClipboardList, Plus, ArrowRightLeft, CheckCircle2, FileText,
-  Upload, ChevronDown, ChevronUp, Gauge, Clock,
+  Upload, Gauge, Clock,
 } from "lucide-react";
 import {
   vehiclesApi,
@@ -35,6 +35,10 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { formatCurrency, formatDate } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Site } from "@/api/sites";
+// Imported for the label maps below. Without these the two
+// `Record<..., string>` annotations were errors, which left both maps
+// unchecked against the unions they are meant to cover.
+import type { VehicleType } from "@/api/vehicles";
 
 // ── Labels ────────────────────────────────────────────────────────────────────
 
@@ -62,7 +66,6 @@ const REPAIR_STATUS_LABELS: Record<string, { label: string; color: string }> = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-const today = () => new Date().toISOString().split("T")[0];
 
 // ── Fuel history: merge canonical FuelIssue (Fuel Management) with legacy
 // FuelLog into one timeline, clearly labelled by source. A road vehicle
@@ -270,7 +273,6 @@ function RequestTransferModal({ vehicle, siteId, sites, onClose, onRequested }: 
 
 function RepairJobCard({
   job,
-  vehicle,
   isViewOnly,
   onUpdated,
 }: {

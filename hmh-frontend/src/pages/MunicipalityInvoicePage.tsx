@@ -10,7 +10,6 @@ import {
   FileSpreadsheet, CheckCircle, RefreshCw, Copy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { muniInvoiceApi, type MuniInvoice, type MuniInvoiceItem } from "@/api/municipalityInvoice";
 import { projectsApi, type Project } from "@/api/projects";

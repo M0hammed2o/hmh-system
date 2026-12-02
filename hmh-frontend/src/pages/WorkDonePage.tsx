@@ -7,7 +7,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { Plus, X, CheckCircle, XCircle, AlertTriangle, ClipboardList, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { workDoneApi, type WorkDone, type WorkDoneCreate, type WorkDoneStatus } from "@/api/workDone";
 import { projectsApi, type Project } from "@/api/projects";

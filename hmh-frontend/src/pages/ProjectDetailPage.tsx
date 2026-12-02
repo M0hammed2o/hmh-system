@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import {
   ArrowLeft, Plus, MapPin, Calendar, Building2, Pencil, Layers, Wand2,
-  FileSpreadsheet, ChevronRight, Copy, Trash2, Tag, X, Check, Zap, Warehouse, BarChart2,
+  FileSpreadsheet, ChevronRight, Trash2, Tag, X, Check, Zap, Warehouse, BarChart2,
 } from "lucide-react";
 import { SitesBulkCreateModal } from "@/components/SitesBulkCreateModal";
 import { LotsGeneratorModal } from "@/components/LotsGeneratorModal";
@@ -20,7 +20,7 @@ import { projectsApi, type Project, type ProjectUpdate, type ProjectStatus } fro
 import { sitesApi, type Site, type SiteCreate } from "@/api/sites";
 import { lotsApi, type Lot, type LotCreate, type LotStatus } from "@/api/lots";
 import { stagesApi, type ProjectStageStatus, type StageMaster, type StageStatus } from "@/api/stages";
-import { lotTypesApi, type LotType, type LotTypeCreate, type LotTypeUpdate } from "@/api/lotTypes";
+import { lotTypesApi, type LotType } from "@/api/lotTypes";
 import { BulkPropagateModal } from "@/components/BulkPropagateModal";
 import { boqApi, type BOQTemplate } from "@/api/boq";
 import { warehouseApi, type WarehouseStockItem } from "@/api/warehouse";
@@ -46,6 +46,9 @@ const lotStatusLabel: Record<LotStatus, string> = {
 const stageStatusColor: Record<StageStatus, string> = {
   NOT_STARTED: "bg-muted text-muted-foreground",
   IN_PROGRESS: "bg-primary/10 text-primary",
+  // BLOCKED is in the StageStatus union and was absent from both maps, so
+  // a blocked stage drew no colour and an empty label.
+  BLOCKED: "bg-destructive/10 text-destructive",
   AWAITING_INSPECTION: "bg-warning/10 text-warning",
   CERTIFIED: "bg-success/10 text-success",
   COMPLETED: "bg-success/10 text-success",
@@ -54,6 +57,7 @@ const stageStatusColor: Record<StageStatus, string> = {
 const stageStatusLabel: Record<StageStatus, string> = {
   NOT_STARTED: "Not Started",
   IN_PROGRESS: "In Progress",
+  BLOCKED: "Blocked",
   AWAITING_INSPECTION: "Awaiting Inspection",
   CERTIFIED: "Certified",
   COMPLETED: "Completed",
@@ -1570,7 +1574,9 @@ export default function ProjectDetailPage() {
                       </td>
                       <td className="px-4 py-3 text-center">
                         {lot.boq_template_id ? (
-                          <FileSpreadsheet className="w-4 h-4 text-green-500 mx-auto" title="BOQ applied" />
+                          <span title="BOQ applied" className="inline-block">
+                            <FileSpreadsheet className="w-4 h-4 text-green-500 mx-auto" />
+                          </span>
                         ) : (
                           <span className="text-xs text-muted-foreground">—</span>
                         )}

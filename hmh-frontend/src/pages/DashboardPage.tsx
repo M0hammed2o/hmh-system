@@ -17,13 +17,12 @@
 import { useEffect, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import {
-  FolderKanban, Bell, ShoppingCart, CreditCard,
-  Truck, FileSpreadsheet, AlertTriangle, ChevronRight, Warehouse,
-  Package, HardHat, Flag, CheckCircle2, RefreshCw, Ban, Droplet, Car,
-  TrendingDown, TrendingUp, ArrowRight, Clock,
+  Bell, ShoppingCart, CreditCard,
+  Truck, FileSpreadsheet, AlertTriangle, Warehouse,
+  Package, HardHat, Flag, RefreshCw, Car,
+  ArrowRight,
 } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Badge } from "@/components/ui/badge";
 import { useAuth } from "@/hooks/useAuth";
 import { dashboardApi, type DashboardStats, type ProjectOperation, type OpsSummary } from "@/api/dashboard";
 import { formatCurrency } from "@/lib/format";

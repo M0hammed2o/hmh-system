@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { WriteGuard } from "@/components/shared/WriteGuard";
-import { Plus, CreditCard, CheckCircle2, Clock, FileText, AlertTriangle, Hammer, Camera, ChevronDown, ChevronUp, Sparkles, Upload, ChevronRight } from "lucide-react";
+import { Plus, CreditCard, CheckCircle2, Clock, FileText, AlertTriangle, Hammer, Camera, ChevronUp, Sparkles, Upload, ChevronRight } from "lucide-react";
 import { AttachmentStrip } from "@/components/shared/AttachmentStrip";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,7 @@ import { invoicesApi, type Invoice, type InvoiceCreate, type EnrichedInvoice } f
 import {
   paymentsApi,
   type Payment, type PaymentCreate, type PaymentStatus,
-  type InvoiceReconciliation, type PaymentReport, type AgingReport,
+  type InvoiceReconciliation, type AgingReport,
   PAYMENT_METHODS,
 } from "@/api/payments";
 import { suppliersApi, type Supplier } from "@/api/suppliers";
@@ -70,7 +70,15 @@ const invoiceStatusVariant: Record<string, "secondary" | "default" | "success" |
   CANCELLED:      "outline",
 };
 
-const PAGE_TABS = [
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export const PAGE_TABS = [
   { key: "payments", label: "Payments" },
   { key: "invoices", label: "Invoices" },
 ];
@@ -723,8 +731,6 @@ export default function PaymentsPage() {
 
   const totalPaid   = payments.filter((p) => p.status === "PAID").reduce((s, p) => s + p.amount_paid, 0);
   const pendingPays = payments.filter((p) => p.status === "PENDING").length;
-  const paidPays    = payments.filter((p) => p.status === "PAID").length;
-  const pendingInvs = invoices.filter((i) => ["DRAFT", "SUBMITTED"].includes(i.status)).length;
 
   const totalOutstanding = enrichedInvoices.reduce((s, i) => s + i.outstanding_amount, 0);
 

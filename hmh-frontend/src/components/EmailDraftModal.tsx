@@ -34,6 +34,22 @@ interface EmailDraftModalProps {
   initialBody?:    string;
 }
 
+/**
+ * What GET .../prepare-email actually returns.
+ *
+ * Not `DraftState`: the endpoint speaks the stored column names
+ * (`to_email`, `body_html`), while the form state below speaks `to` and
+ * `body`. Conflating them is what made every real field an error here and
+ * left a pair of `?? d.to` fallbacks that the server can never satisfy.
+ */
+interface DraftResponse {
+  exists:     boolean;
+  to_email?:  string | null;
+  subject?:   string | null;
+  body_html?: string | null;
+  status?:    string | null;
+}
+
 interface DraftState {
   to:      string;
   subject: string;
@@ -75,14 +91,14 @@ export function EmailDraftModal({
 
     setLoading(true);
     // Try to GET existing draft first
-    client.get<{ data: DraftState & { exists: boolean } }>(baseUrl!)
+    client.get<{ data: DraftResponse }>(baseUrl!)
       .then(r => {
         const d = r.data.data;
         if (d.exists) {
-          setDraft({ to: d.to_email as unknown as string ?? (d as unknown as { to: string }).to ?? "",
-                     subject: d.subject ?? (d as unknown as { email_subject: string }).email_subject ?? "",
-                     body:    d.body_html ?? (d as unknown as { body: string }).body ?? "",
-                     status:  d.status,
+          setDraft({ to:      d.to_email  ?? "",
+                     subject: d.subject   ?? "",
+                     body:    d.body_html ?? "",
+                     status:  d.status    ?? "DRAFT",
                      exists:  true });
         } else {
           // Create new draft

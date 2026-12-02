@@ -13,6 +13,7 @@ import { useAuthContext, ADMIN_ROLES } from "@/context/AuthContext";
 const ROLES: UserRole[] = ["OWNER", "OFFICE_ADMIN", "OFFICE_USER", "SITE_MANAGER", "SITE_MANAGER_VIEW", "SITE_STAFF", "READ_ONLY"];
 
 const roleLabel: Record<UserRole, string> = {
+  PROCUREMENT_LEAD: "Procurement Lead",
   OWNER:             "Owner",
   OFFICE_ADMIN:      "Rafiq",
   OFFICE_USER:       "Office User",

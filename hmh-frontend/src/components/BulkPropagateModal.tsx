@@ -16,7 +16,7 @@
 import { useState } from "react";
 import {
   X, Check, AlertTriangle, RefreshCw, ChevronRight, Flag,
-  Layers, ShieldCheck, Zap,
+  ShieldCheck, Zap,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -169,8 +169,6 @@ function StepPreview({
   onBack:   () => void;
   applying: boolean;
 }) {
-  const propagate = preview.lots.filter(l => l.action === "propagate");
-  const skipped   = preview.lots.filter(l => l.action === "skip");
 
   return (
     <div className="flex-1 overflow-y-auto p-5 space-y-4">

@@ -21,6 +21,11 @@ export interface WorkshopItem {
   reorder_level: number | null;
   is_active: boolean;
   quantity_on_hand: number;
+  // Both are @computed_field on WorkshopItemRead in
+  // app/schemas/workshop.py, so the API returns them; they were simply
+  // missing here, which made the stock list's category column look like a
+  // mistake to the compiler.
+  category_name: string | null;
   created_at: string;
   updated_at: string;
 }

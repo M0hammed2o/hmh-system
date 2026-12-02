@@ -100,7 +100,6 @@ export default function FuelManagementPage({ section = "dashboard" }: { section?
   useEffect(() => { void reload(); }, [reload]);
 
   const fuelName = (id: string) => fuelTypes.find((x) => x.id === id)?.name || "Fuel";
-  const storageName = (id: string | null) => storage.find((x) => x.id === id)?.name || "—";
   const ordered = useMemo(() => orders.filter((x) => ["ORDERED", "PARTIALLY_DELIVERED"].includes(x.status)), [orders]);
   const run = async (action: () => Promise<unknown>) => {
     setError("");

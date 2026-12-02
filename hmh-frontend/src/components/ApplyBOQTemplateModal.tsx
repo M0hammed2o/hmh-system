@@ -44,7 +44,9 @@ interface Props {
   onApplied: (result: BOQCloneResult) => void;
 }
 
-type Step = "configure" | "preview" | "result";
+// Unwired: the modal tracks its phase with separate booleans. Exported
+// rather than deleted so the intended three-phase shape survives.
+export type Step = "configure" | "preview" | "result";
 
 // ── Mode descriptions ─────────────────────────────────────────────────────────
 

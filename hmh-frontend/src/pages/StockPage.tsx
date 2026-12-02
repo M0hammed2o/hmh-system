@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Package, Layers, Activity, Plus, RefreshCw, ArrowRight } from "lucide-react";
+import { Package, Layers, Activity, Plus, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Modal } from "@/components/shared/Modal";

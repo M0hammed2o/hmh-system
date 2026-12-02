@@ -14,9 +14,9 @@ import { useEffect, useCallback, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { useAuthContext } from "@/context/AuthContext";
 import {
-  FileSpreadsheet, TrendingUp, Building2, Package, Users,
+  FileSpreadsheet, Building2, Package, Users,
   Wrench, ChevronRight, RefreshCw, AlertTriangle, CheckCircle2, BarChart2,
-  RotateCcw, ExternalLink, Download, Printer, HardHat,
+  RotateCcw, ExternalLink, Download, Printer,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -183,13 +183,20 @@ function TypeCards({ material, labour, plant, service, canSeeTotals }: {
   );
 }
 
-function VariancePill({ pct, amount }: { pct: number; amount: number }) {
+function VariancePill({ pct, amount }: { pct: number | null; amount: number | null }) {
+  // A site with no BOQ reports both as null, which this already treated
+  // as nothing to draw -- the signature just did not say so.
   if (!pct && !amount) return null;
-  const color = varianceColor(pct);
-  const sign  = amount >= 0 ? "+" : "";
+  // Only one of the two being null still reaches here, and the arithmetic
+  // below does not survive that. Treat a missing figure as zero rather
+  // than printing "null%" or throwing in fmt().
+  const p = pct ?? 0;
+  const a = amount ?? 0;
+  const color = varianceColor(p);
+  const sign  = a >= 0 ? "+" : "";
   return (
     <span className={`text-xs font-medium tabular-nums ${color}`}>
-      {sign}{pct.toFixed(1)}% ({sign}{fmt(amount)})
+      {sign}{p.toFixed(1)}% ({sign}{fmt(a)})
     </span>
   );
 }
@@ -369,11 +376,6 @@ export default function BOQPage() {
     setMasterSummary(null); setSiteSummary(null); setSiteLots([]);
   };
 
-  const navigateToLot = (lot: LotBOQRow) => {
-    const headerId = lot.boq_header_ids[0] ?? siteSummary?.boq_header_ids[0] ?? null;
-    if (!headerId) { alert("No BOQ header found. Generate lot BOQs from Site BOQ mode first."); return; }
-    navigate(`/boq/${selectedProjectId}/${headerId}/build`);
-  };
 
   const goToLot = (lot: LotBOQRow) => {
     const headerId = lot.boq_header_ids[0] ?? null;

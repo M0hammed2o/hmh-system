@@ -52,7 +52,7 @@ export default function SettingsPage() {
     setSeedingStages(true);
     setStagesError("");
     try {
-      const res = await client.post<{ data: unknown[]; message: string }>("/stages/seed");
+      await client.post<{ data: unknown[]; message: string }>("/stages/seed");
       setStagesDone(true);
     } catch (err: unknown) {
       const msg = (err as { response?: { data?: { message?: string } } })?.response?.data?.message || "Failed to seed stages.";

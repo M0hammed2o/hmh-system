@@ -7,10 +7,9 @@ import React, { lazy, Suspense, useEffect, useState } from "react";
 const InvoiceReconciliationPage = lazy(() => import("./InvoiceReconciliationPage"));
 import {
   CheckCircle2, AlertTriangle, Clock, XCircle, FileCheck2,
-  ChevronDown, ChevronRight, RefreshCw, Plus, Trash2,
+  RefreshCw, Plus, Trash2,
   ClipboardList, FileText, Package, Truck, Receipt,
 } from "lucide-react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Modal } from "@/components/shared/Modal";

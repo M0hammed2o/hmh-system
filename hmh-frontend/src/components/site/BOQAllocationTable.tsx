@@ -47,14 +47,6 @@ const TYPE_BADGE: Record<string, string> = {
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function fmt(n: number, unit?: string | null): string {
-  if (n === 0 && unit === undefined) return "—";
-  const s = n % 1 === 0
-    ? n.toLocaleString("en-ZA")
-    : n.toLocaleString("en-ZA", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
-  return unit ? `${s} ${unit}` : s;
-}
-
 function fmtMoney(n: number | null | undefined): string {
   if (n == null || n === 0) return "—";
   return `R ${n.toLocaleString("en-ZA", { minimumFractionDigits: 0, maximumFractionDigits: 0 })}`;
@@ -62,9 +54,12 @@ function fmtMoney(n: number | null | undefined): string {
 
 function fmtQty(n: number | null | undefined, unit?: string | null): string {
   if (n == null) return "—";
-  return n % 1 === 0
+  const s = n % 1 === 0
     ? n.toLocaleString("en-ZA")
     : n.toLocaleString("en-ZA", { minimumFractionDigits: 1, maximumFractionDigits: 2 });
+  // The unit was accepted and discarded here, so every quantity in this
+  // table rendered without one even though the callers all pass item.unit.
+  return unit ? `${s} ${unit}` : s;
 }
 
 function downloadCSV(filename: string, rows: string[][]) {

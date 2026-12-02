@@ -3,7 +3,7 @@
  * Generates lots start_number..end_number with optional BOQ template cloning.
  */
 import { useEffect, useState } from "react";
-import { Check, X, ChevronRight } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";

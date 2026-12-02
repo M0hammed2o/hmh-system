@@ -64,6 +64,16 @@ export interface UsageLogCreate {
   used_by_team_name?: string | null;
   usage_date?: string | null;
   comments?: string | null;
+  /**
+   * Justification for using more than the BOQ allocated.
+   *
+   * Belongs in the body: app/schemas/stock.py puts it on UsageLogCreate and
+   * app/api/v1/stock.py passes body.overrun_reason into the service. It used
+   * to be a third argument to recordUsage() that was never sent, so the
+   * reason a site gave for an overrun was silently lost on the JSON path
+   * while the multipart path recorded it.
+   */
+  overrun_reason?: string | null;
 }
 
 export const stockApi = {
@@ -84,7 +94,10 @@ export const stockApi = {
     return res.data.data;
   },
 
-  recordUsage: async (projectId: string, body: UsageLogCreate, overrunReason?: string): Promise<UsageLog> => {
+  // `overrun_reason` travels inside `body`. It was previously a third
+  // positional argument that this function never read, so it never
+  // reached the server.
+  recordUsage: async (projectId: string, body: UsageLogCreate): Promise<UsageLog> => {
     const res = await client.post<{ data: UsageLog }>("/stock/usage", body, {
       params: { project_id: projectId },
     });

@@ -9,7 +9,6 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { stockApi, type StockBalance } from "@/api/stock";
 import { OverrunWarningModal, type OverrunDetail } from "@/components/OverrunWarningModal";
-import { cn } from "@/lib/utils";
 import client from "@/api/client";
 
 interface Site { id: string; name: string; }

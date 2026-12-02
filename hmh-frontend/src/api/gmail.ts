@@ -9,7 +9,12 @@ export type DetectedType =
   | "QUOTE"
   | "OTHER";
 
-export type ProcessedStatus = "UNPROCESSED" | "PROCESSED" | "IGNORED";
+// `PROCESSING_FAILED` is written by app/api/v1/gmail.py when every
+// attachment on an email fails to parse. It was missing here, which made
+// the inbox's red "failed" badge unreachable code as far as tsc was
+// concerned -- while the backend went on emitting the value.
+export type ProcessedStatus =
+  | "UNPROCESSED" | "PROCESSED" | "PROCESSING_FAILED" | "IGNORED";
 
 export interface IncomingEmailAttachment {
   id: string;
