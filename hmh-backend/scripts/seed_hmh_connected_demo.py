@@ -28,6 +28,7 @@ Demo flow to test after seeding:
 
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import uuid
 from datetime import datetime, date, timezone, timedelta
@@ -35,6 +36,17 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from sqlalchemy import insert as _sa_insert
 from sqlalchemy.orm import Session
+
+from _seed_credentials import (  # noqa: E402
+    refuse_in_production, report_credentials, resolve_password,
+)
+# The refusal runs here, before the application package is imported, for two
+# reasons: importing `app` builds Settings, which fails closed on a production
+# environment that is missing storage configuration -- and that failure would
+# hide the far more important message about what this script was about to do.
+# Checking first means the operator reads the right refusal.
+if __name__ == "__main__":
+    refuse_in_production('seed_hmh_connected_demo.py')
 
 from app.db.session import db_session
 from app.core.security import hash_password
@@ -54,7 +66,18 @@ TODAY = NOW.date()
 
 # ── Deterministic UUIDs ───────────────────────────────────────────────────────
 # Using uuid5 with a fixed namespace so IDs are stable across runs.
-_NS = uuid.UUID("00000000-0000-0000-0000-c0rnub1ade00")
+#
+# The namespace used to spell "c0rnub1ade00", which is not hexadecimal -- r, n
+# and u are not hex digits -- so uuid.UUID() raised ValueError on import and
+# this script could not run at all. It had therefore never seeded anything,
+# which is why the three browser specs that depend on the demo stack
+# (full-system-audit, vehicle-cost-delete, cost-editing) had never been
+# executed: their data source crashed before it wrote a row.
+#
+# The replacement is a valid hex literal. It is a different namespace, so the
+# derived ids differ from whatever was intended -- which matters to nothing,
+# because no run of this script ever produced any.
+_NS = uuid.UUID("00000000-0000-0000-0000-c0c0deadbe00")
 
 def _id(name: str) -> uuid.UUID:
     return uuid.uuid5(_NS, name)
@@ -84,13 +107,18 @@ def seed_users(db: Session) -> dict:
 
     users = {}
 
+    # Passwords come from the environment, or are generated per run and
+    # written to the credential file. They used to be literals printed at the
+    # end of the run, and the owner's was the same literal the bootstrap
+    # script used -- so a demo seeder published the administrator password.
     specs = [
-        ("owner",       "Mohammed Moosa",    "admin@hmhgroup.com",          UserRole.OWNER,        "Mohammed@1",   False),
-        ("office_user", "Aisha Kader",       "office@hmhgroup.com",         UserRole.OFFICE_USER,  "Office@1234",  False),
-        ("site_manager","Yusuf Petersen",    "site@hmhgroup.com",           UserRole.SITE_MANAGER, "Site@1234",    False),
+        ("owner",       "HMH Owner",      "admin@hmhgroup.com",  UserRole.OWNER,        "HMH_SEED_OWNER_PASSWORD",  False),
+        ("office_user", "Aisha Kader",    "office@hmhgroup.com", UserRole.OFFICE_USER,  "HMH_SEED_OFFICE_PASSWORD", False),
+        ("site_manager","Yusuf Petersen", "site@hmhgroup.com",   UserRole.SITE_MANAGER, "HMH_SEED_SITE_PASSWORD",   False),
     ]
 
-    for key, full_name, email, role, pwd, must_reset in specs:
+    for key, full_name, email, role, pwd_env, must_reset in specs:
+        pwd, generated = resolve_password(pwd_env)
         u = _get_or_none(db, User, email=email)
         if u:
             users[key] = u
@@ -103,9 +131,10 @@ def seed_users(db: Session) -> dict:
                 role=role,
                 password_hash=hash_password(pwd),
                 is_active=True,
-                must_reset_password=must_reset,
+                must_reset_password=must_reset or generated,
                 created_at=NOW, updated_at=NOW,
             )
+            report_credentials(key, email, pwd, generated)
             db.add(u)
             db.flush()
             users[key] = u
@@ -1454,9 +1483,14 @@ def seed() -> None:
     print()
     print("  LOGIN DETAILS")
     print("  ─────────────────────────────────────────────────────────")
-    print("  Owner:        admin@hmhgroup.com   / Mohammed@1")
-    print("  Office:       office@hmhgroup.com  / Office@1234")
-    print("  Site:         site@hmhgroup.com    / Site@1234")
+    print("  admin@hmhgroup.com   (owner)")
+    print("  office@hmhgroup.com  (office user)")
+    print("  site@hmhgroup.com    (site manager)")
+    print()
+    print("  Passwords are not printed. Set HMH_SEED_OWNER_PASSWORD,")
+    print("  HMH_SEED_OFFICE_PASSWORD and HMH_SEED_SITE_PASSWORD to choose")
+    print("  them; anything left unset is generated once per run and")
+    print("  written to the credential file, whose path is reported above.")
     print()
     print("  DEMO FLOW TO TEST")
     print("  ─────────────────────────────────────────────────────────")

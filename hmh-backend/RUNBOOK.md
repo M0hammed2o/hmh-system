@@ -36,11 +36,45 @@ Open: http://localhost:5173
 
 ## Login Accounts
 
-| Role | Email | Password |
-|------|-------|----------|
-| Owner | admin@hmhgroup.com | Mohammed@1 |
-| Office | office@hmhgroup.com | Office@1234 |
-| Site | site@hmhgroup.com | Site@1234 |
+| Role | Email |
+|------|-------|
+| Owner | admin@hmhgroup.com |
+| Office | office@hmhgroup.com |
+| Site | site@hmhgroup.com |
+
+Passwords are not listed here, and the seed scripts no longer carry them.
+Choose them when you seed:
+
+```cmd
+set HMH_SEED_OWNER_PASSWORD=...
+set HMH_SEED_OFFICE_PASSWORD=...
+set HMH_SEED_SITE_PASSWORD=...
+python scripts/seed_owner.py
+python scripts/seed_hmh_connected_demo.py
+```
+
+Leave any of them unset and that account gets a generated password, written
+to the file named by `HMH_SEED_CREDENTIAL_FILE` (default `.seed-credentials`
+in the working directory) and flagged so the account must change it at first
+sign-in. The scripts print the path, never the password. Delete that file
+once you have read it.
+
+The browser audit specs read `AUDIT_EMAIL` and `AUDIT_PASSWORD` from the
+environment, so set those to whatever you seeded.
+
+### Rotating the owner password
+
+`seed_owner.py` no longer resets an existing account's password. To change
+one deliberately:
+
+```cmd
+set HMH_SEED_OWNER_PASSWORD=...
+python scripts/seed_owner.py --reset-password
+```
+
+Against a non-local database the script refuses unless the password is
+supplied that way, because resetting a live administrator's credentials is
+not something a seed script should do on its own.
 
 ---
 
