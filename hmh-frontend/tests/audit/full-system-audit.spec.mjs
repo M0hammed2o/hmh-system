@@ -16,7 +16,8 @@
  * data to make the assertions go green would not be. Until then these are
  * reported as not run, with this as the reason.
  *
- * Runs against a LOCAL stack: a backend on 127.0.0.1:8010 bound to the
+ * Runs against a LOCAL stack: a backend whose origin comes from
+ * AUDIT_BACKEND_ORIGIN (default 127.0.0.1:8190), bound to the
  * throwaway `hmh_audit` database, and a preview build of this frontend
  * pointed at it. Every record it touches is synthetic. Nothing here reaches
  * production, and no screenshot it captures is production evidence.
@@ -39,6 +40,20 @@ import { join } from "node:path";
  * private screenshots are never committed, and the other audit specs already
  * take the destination from the environment with a temp-directory default.
  */
+/**
+ * The API this stack is actually serving.
+ *
+ * Three cases hardcoded `http://127.0.0.1:8010`. The audit config takes its
+ * page base from `AUDIT_BASE_URL`, and the backend port is whatever the run
+ * chose -- so those three called a port nothing was listening on and failed
+ * for a reason that had nothing to do with the data they were written to
+ * check. A spec that hardcodes half of its own environment cannot be run
+ * anywhere but on the machine it was written on.
+ */
+const API = (process.env.AUDIT_API_BASE_URL
+  ?? `${(process.env.AUDIT_BACKEND_ORIGIN ?? "http://127.0.0.1:8190")}/api/v1`)
+  .replace(/\/+$/, "");
+
 const SHOTS = process.env.SYSTEM_AUDIT_SHOTS ?? join(tmpdir(), "hmh-full-system-audit");
 // Supplied by the environment, never committed. These address a throwaway
 // local account that exists only in the `hmh_audit` database; a literal here
@@ -95,7 +110,7 @@ test.beforeEach(async ({ page }) => {
 
 test("all five companies are real records and appear in a selector", async ({ page }) => {
   // The API is the source of truth for "these exist as database records".
-  const res = await page.request.get("http://127.0.0.1:8010/api/v1/companies/", {
+  const res = await page.request.get(`${API}/companies/`, {
     headers: { Authorization: `Bearer ${await page.evaluate(() => localStorage.getItem("hmh_access_token"))}` },
   });
   expect(res.ok()).toBeTruthy();
@@ -199,7 +214,7 @@ test("mechanic payments: R5 000 settled in two instalments", async ({ page }) =>
   // Create this test's own repair so repeated runs cannot inherit payments
   // from a previous one. Synthetic, in the audit database only.
   const token = await page.evaluate(() => localStorage.getItem("hmh_access_token"));
-  const api = "http://127.0.0.1:8010/api/v1";
+  const api = API;
   const auth = { Authorization: `Bearer ${token}` };
 
   const vehicles = await (await page.request.get(`${api}/vehicles/`, { headers: auth })).json();
@@ -354,7 +369,7 @@ test("key screens render at 390x844", async ({ page }) => {
 
 test("one delivery is reported once despite two BOQ rows for the same item", async ({ page }) => {
   const token = await page.evaluate(() => localStorage.getItem("hmh_access_token"));
-  const api = "http://127.0.0.1:8010/api/v1";
+  const api = API;
   const auth = { Authorization: `Bearer ${token}` };
 
   const site = "2ce72f38-fd1c-4f6d-a6b2-24c6289eda6e";
