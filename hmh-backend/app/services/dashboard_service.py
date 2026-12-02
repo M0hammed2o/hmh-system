@@ -273,27 +273,70 @@ def get_ops_summary(db: Session, project_id: Optional[uuid.UUID] = None) -> dict
         RecordStatus.MATCHED, RecordStatus.RECEIVED, RecordStatus.APPROVED,
         RecordStatus.PARTIALLY_PAID,
     ]
+    # A credit note is not a payable. It is stored as an invoice of kind
+    # CREDIT_NOTE with a negative total, and it is captured as DRAFT, so for
+    # as long as nothing advanced its status it stayed out of these figures by
+    # accident. Should one ever reach a payable status it would subtract
+    # itself twice -- once as its own negative total, once as the allocation
+    # netted below -- and the figure would be wrong in the direction that
+    # understates what is owed. The column is NOT NULL with a TAX_INVOICE
+    # default, so this excludes credit notes and nothing else.
+    payable_only = [Invoice.document_kind != "CREDIT_NOTE"]
 
     outstanding_count = (
         db.query(func.count(Invoice.id))
-        .filter(*proj_filter_inv, Invoice.status.in_(unpaid_statuses))
+        .filter(*proj_filter_inv, *payable_only,
+                Invoice.status.in_(unpaid_statuses))
         .scalar() or 0
     )
+    def _credited(*extra_filters) -> float:
+        """
+        Credit allocated against the invoices these filters select.
+
+        Two places in this codebase answer "what do we still owe", and they
+        disagreed: `receipt_evidence_service.outstanding_on_invoice` subtracts
+        allocated credits -- which is what migration 0088 was for -- while
+        this summary summed invoice totals and never mentioned credits. A
+        credit note is captured as DRAFT, which is not one of the statuses
+        counted here, so it did not net itself either. A part-credited invoice
+        therefore read as reduced on the invoice screen and as the full amount
+        on the dashboard.
+
+        Only *allocated* credit is netted. A credit sitting unapportioned on
+        the supplier's account is not set against any particular invoice, so
+        reducing any particular invoice's balance by it would be guessing
+        which one it covers -- and the filters below are what keeps a credit
+        against a paid or not-yet-due invoice out of a figure that is about
+        the invoices that are.
+        """
+        from app.models.credit_note_allocation import CreditNoteAllocation
+
+        return float(
+            db.query(func.coalesce(func.sum(CreditNoteAllocation.amount), 0))
+            .join(Invoice, Invoice.id == CreditNoteAllocation.invoice_id)
+            .filter(*proj_filter_inv, *payable_only,
+                    Invoice.status.in_(unpaid_statuses), *extra_filters)
+            .scalar() or 0
+        )
+
     outstanding_total = float(
         db.query(func.coalesce(func.sum(Invoice.total_amount), 0))
-        .filter(*proj_filter_inv, Invoice.status.in_(unpaid_statuses))
+        .filter(*proj_filter_inv, *payable_only,
+                Invoice.status.in_(unpaid_statuses))
         .scalar() or 0
-    )
+    ) - _credited()
     overdue_count = (
         db.query(func.count(Invoice.id))
-        .filter(*proj_filter_inv, Invoice.status.in_(unpaid_statuses), Invoice.due_date < today)
+        .filter(*proj_filter_inv, *payable_only,
+                Invoice.status.in_(unpaid_statuses), Invoice.due_date < today)
         .scalar() or 0
     )
     overdue_total = float(
         db.query(func.coalesce(func.sum(Invoice.total_amount), 0))
-        .filter(*proj_filter_inv, Invoice.status.in_(unpaid_statuses), Invoice.due_date < today)
+        .filter(*proj_filter_inv, *payable_only,
+                Invoice.status.in_(unpaid_statuses), Invoice.due_date < today)
         .scalar() or 0
-    )
+    ) - _credited(Invoice.due_date < today)
     partial_count = (
         db.query(func.count(Invoice.id))
         .filter(*proj_filter_inv, Invoice.status == RecordStatus.PARTIALLY_PAID)

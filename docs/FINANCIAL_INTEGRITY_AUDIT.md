@@ -229,6 +229,58 @@ the limits section.
 
 ---
 
+### 19. IMPORTANT — the dashboard's outstanding total ignored credit notes
+
+Two places in this codebase answer "what do we still owe", and they gave
+different answers.
+
+`receipt_evidence_service.outstanding_on_invoice` subtracts the credit
+allocated against an invoice — that is what migration 0088 was for.
+`dashboard_service.get_ops_summary` summed `Invoice.total_amount` over the
+unpaid statuses and never mentioned credits. A credit note is captured as
+`DRAFT`, which is not one of those statuses, so it did not net itself either.
+
+A R10 000 invoice with a R4 000 credit allocated against it therefore read as
+**R6 000 owing on the invoice screen and R10 000 owing on the dashboard**.
+
+Overstating a liability is the safer direction to be wrong in. A figure that
+contradicts the screen beside it is worse than either: whoever reconciles the
+two cannot tell which to believe, and nothing written down says which is
+authoritative.
+
+Fixed by netting allocated credit out of `outstanding_total` and
+`overdue_total`, with the same filters applied to the allocation sum as to the
+invoice sum — so a credit against a paid invoice does not reduce what is owed
+on the unpaid ones, and a credit against an invoice that is not yet due does
+not reduce the overdue figure.
+
+**Only allocated credit is netted.** A credit sitting unapportioned on the
+supplier's account is not set against any particular invoice, and reducing a
+particular invoice's balance by it would be guessing which invoice it covers.
+
+### 20. IMPORTANT — a credit note in a payable status subtracted itself twice
+
+Found by the third test written for finding 19, which was written to check a
+guard was in place and discovered it was not.
+
+A credit note is stored as an invoice of kind `CREDIT_NOTE` with a negative
+total. The payable figures filtered on status alone, so for as long as nothing
+advanced a credit note past `DRAFT` it stayed out of them **by accident**. Set
+one to an approved status and it was counted twice: once as its own negative
+total, and once as the credit netted by finding 19's fix. An R8 000 invoice
+with a R2 000 credit read as R4 000 owing instead of R6 000 — wrong in the
+direction that understates what is owed, which is the dangerous one.
+
+Fixed by excluding `document_kind = 'CREDIT_NOTE'` from the outstanding and
+overdue counts and sums. The column is NOT NULL with a `TAX_INVOICE` default,
+so the filter excludes credit notes and nothing else.
+
+Five tests, of which three passed before the change — a credit note not in a
+payable status, an unallocated credit, and a credit against a paid invoice all
+behaved correctly already, which is worth recording because it bounds the
+defect rather than overstating it.
+
+
 ## Recorded, not fixed
 
 ### 13. RESOLVED (2026-12-02, migration 0088) — a credit note could exceed
