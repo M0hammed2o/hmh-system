@@ -17,6 +17,11 @@ on:
   pull_request:
   push:
     branches: [main]
+  # So the gate can be run on demand against any branch. GitHub builds
+  # its workflow list from the default branch, and this repository has
+  # never had a workflow there, so until this merges there is nothing
+  # for Actions to offer. This makes it available the moment there is.
+  workflow_dispatch:
 
 concurrency:
   group: verify-${{ github.ref }}
