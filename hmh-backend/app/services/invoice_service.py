@@ -2,6 +2,7 @@
 
 import uuid
 from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import TYPE_CHECKING, Optional
 
 from sqlalchemy import func
@@ -11,7 +12,7 @@ from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.models.invoice import Invoice
 from app.models.project import Project
 from app.schemas.invoice import InvoiceCreate, InvoiceUpdate
-from app.services import audit_service
+from app.services import audit_service, credit_note_service
 from app.models.enums import AuditAction, RecordStatus
 
 from app.core.logging_config import get_logger
@@ -45,12 +46,34 @@ def get_invoice(db: Session, invoice_id: uuid.UUID) -> Invoice:
     return _get_or_404(db, invoice_id)
 
 
+
 def create_invoice(
     db: Session,
     project_id: uuid.UUID,
     data: InvoiceCreate,
     captured_by_id: uuid.UUID,
+    commit: bool = True,
 ) -> Invoice:
+    """
+    Capture a supplier invoice.
+
+    `commit` lets a caller own the transaction boundary.
+
+    Left True this behaves exactly as it always has. Passed False the row is
+    flushed but not committed, and the fire-and-forget notification below is
+    skipped -- it ends in a commit of its own, which would commit the caller's
+    whole transaction early and quietly defeat the point of asking.
+
+    The receipt posting path needs this. A cash receipt creates a purchase and
+    its settlement together, and the two were separate transactions: by the
+    time a payment failure was visible the invoice was already durable, so the
+    code compensated by deleting it again. Compensation handles an exception,
+    but it cannot handle the process dying between the two commits -- nothing
+    is left running to compensate, and what remains is an unpaid payable for
+    money that has already left the till, which the next person to see it pays
+    a second time. One transaction is rolled back by the database itself when
+    the connection drops.
+    """
     project = db.get(Project, project_id)
     if not project:
         raise NotFoundError(f"Project {project_id} not found.")
@@ -144,29 +167,38 @@ def create_invoice(
     except Exception:
         pass  # never block invoice creation due to alert failure
 
-    db.commit()
-    db.refresh(invoice)
-
-    # Phase 3Q.3: WhatsApp notification — invoice captured (fire-and-forget)
-    try:
-        from app.services.notification_service import enqueue_direct
-        from app.models.enums import AlertSeverity
-        enqueue_direct(
-            db,
-            alert_type=AlertType.INVOICE_CAPTURED,
-            severity=AlertSeverity.LOW,
-            title=f"Invoice Captured: {invoice.invoice_number}",
-            message=(
-                f"Invoice {invoice.invoice_number} from {_supplier_name} "
-                f"(R{float(invoice.total_amount):,.2f}) has been captured."
-            ),
-            project_id=project_id,
-            entity_type="invoice",
-            entity_id=invoice.id,
-        )
+    if commit:
         db.commit()
-    except Exception:
-        pass
+        db.refresh(invoice)
+    else:
+        # Flushed, not committed: the row gets its id and any constraint
+        # violation surfaces here rather than at the caller's commit, while
+        # the caller keeps the power to roll the whole thing back.
+        db.flush()
+
+    # Phase 3Q.3: WhatsApp notification — invoice captured (fire-and-forget).
+    # Skipped when the caller owns the transaction: enqueue_direct ends in a
+    # commit, which would commit the caller's work early.
+    if commit:
+        try:
+            from app.services.notification_service import enqueue_direct
+            from app.models.enums import AlertSeverity
+            enqueue_direct(
+                db,
+                alert_type=AlertType.INVOICE_CAPTURED,
+                severity=AlertSeverity.LOW,
+                title=f"Invoice Captured: {invoice.invoice_number}",
+                message=(
+                    f"Invoice {invoice.invoice_number} from {_supplier_name} "
+                    f"(R{float(invoice.total_amount):,.2f}) has been captured."
+                ),
+                project_id=project_id,
+                entity_type="invoice",
+                entity_id=invoice.id,
+            )
+            db.commit()
+        except Exception:
+            pass
 
     return invoice
 
@@ -379,8 +411,56 @@ def create_credit_note(
         captured_at=now,
         notes=data.reason,
     )
+    # Migration 0088. Why the supplier issued it, and whether material went
+    # back. The stock flag is recorded and acted on by nobody: a credit note
+    # is a financial document, and reversing a stock movement because one was
+    # uploaded would take material off a site that still has it.
+    credit.credit_reason = getattr(data, "credit_reason", None)
+    credit.involves_stock_return = bool(getattr(data, "involves_stock_return", False))
+    reason_warnings = credit_note_service.validate_credit_reason(
+        credit.credit_reason, credit.involves_stock_return
+    )
+
     db.add(credit)
     db.flush()
+
+    # A credit note that names an invoice is apportioned to it immediately, so
+    # the over-credit check applies at capture rather than only when someone
+    # later allocates by hand. Before migration 0088 there was no check at
+    # all: a R15 000 credit against a R11 500 invoice was accepted and left it
+    # net -R3 500, while the payment path refused the identical case. Finding
+    # 13 of docs/FINANCIAL_INTEGRITY_AUDIT.md.
+    #
+    # Where the credit is larger than the invoice it names, as happens when a
+    # supplier credits several invoices and prints the largest number on it,
+    # as much as that invoice can take is applied and the remainder stays an
+    # account credit rather than the capture being refused.
+    allocation_note = None
+    if credited is not None:
+        face_value = abs(_to_decimal(credit.total_amount))
+        invoice_total = _to_decimal(credited.total_amount)
+        already = credit_note_service.credited_on_invoice(db, credited.id)
+        room = invoice_total - already
+        applied = min(face_value, room if room > 0 else Decimal("0"))
+        if applied > 0:
+            credit_note_service.allocate_credit(
+                db,
+                credit_note_id=credit.id,
+                allocations=[{
+                    "invoice_id": credited.id,
+                    "amount": applied,
+                    "note": "Applied at capture from the invoice named on the credit note.",
+                }],
+                actor_id=captured_by_id,
+            )
+        if applied < face_value:
+            allocation_note = (
+                f"{face_value - applied} of this credit exceeds what invoice "
+                f"'{credited.invoice_number}' can absorb and is held as a credit "
+                f"on the supplier's account. Apportion it to the other invoices "
+                f"it covers."
+            )
+            reason_warnings.append(allocation_note)
 
     audit_service.write_event(
         db, AuditAction.CREATE, "supplier_credit_note", captured_by_id, credit.id,
@@ -389,10 +469,13 @@ def create_credit_note(
             "total_amount": float(credit.total_amount),
             "credits_invoice_id": str(data.credits_invoice_id) if data.credits_invoice_id else None,
             "supplier_id": str(data.supplier_id),
+            "credit_reason": credit.credit_reason,
+            "involves_stock_return": credit.involves_stock_return,
+            "allocation_note": allocation_note,
         },
         notes=(
             "Supplier credit recorded as a negative invoice so it nets against the "
-            "supplier balance. No payment status was changed."
+            "supplier balance. No payment status was changed, and no stock moved."
         ),
     )
     db.commit()
@@ -407,6 +490,15 @@ def create_credit_note(
 
     return credit
 
+
+
+def _to_decimal(value) -> Decimal:
+    """Decimal from whatever the ORM hands back. Never float arithmetic on money."""
+    if value is None:
+        return Decimal("0")
+    if isinstance(value, Decimal):
+        return value
+    return Decimal(str(value))
 
 def _as_date(value):
     """Accept a date, a datetime, an ISO string, or nothing."""
