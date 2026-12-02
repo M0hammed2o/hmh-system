@@ -848,6 +848,64 @@ def ensure_tables():
                 NULLS NOT DISTINCT
         """))
 
+    # migration 0086: company-scoped access control.
+    #
+    # ck_users_company_scope lives only in the migration — the model keeps the
+    # column a plain VARCHAR, matching how ck_fuel_adjustment_type is handled.
+    # Without this block a test could store company_scope = 'EVERYTHING' and
+    # pass while production refused it, so a typo in a scope name would ship.
+    with engine.begin() as conn:
+        # The column itself has to be added here as well. hmh_test persists
+        # between runs, and create_all() does not alter a table that already
+        # exists — so on every database that predates 0086 the column would
+        # simply be absent and the CHECK below would fail to attach.
+        conn.execute(_t(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS company_scope "
+            "VARCHAR(20) NOT NULL DEFAULT 'ALL_COMPANIES'"
+        ))
+        conn.execute(_t("""
+            DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint
+                               WHERE conname = 'ck_users_company_scope')
+                THEN ALTER TABLE users ADD CONSTRAINT ck_users_company_scope
+                     CHECK (company_scope IN ('ALL_COMPANIES', 'LISTED_COMPANIES'));
+                END IF;
+            END $$;
+        """))
+
+    # migration 0087: consolidated invoices across several purchase orders.
+    #
+    # The CHECKs and the NULLS NOT DISTINCT index live only in the migration.
+    # uq_ipo_allocation_pair is the one that matters: create_all() emits nothing
+    # for it, so without this swap two header-level allocations against the same
+    # committed line would be accepted here and refused in production — the
+    # double-claim on a commitment that the index exists to stop.
+    with engine.begin() as conn:
+        for name, table, check in (
+            ("ck_ipo_link_status", "invoice_purchase_order_links",
+             "status IN ('PROPOSED', 'CONFIRMED', 'REJECTED')"),
+            ("ck_ipo_link_confidence", "invoice_purchase_order_links",
+             "confidence IS NULL OR (confidence >= 0 AND confidence <= 1)"),
+            ("ck_ipo_alloc_quantity_positive", "invoice_po_allocations",
+             "quantity IS NULL OR quantity > 0"),
+            ("ck_ipo_alloc_amount_sign", "invoice_po_allocations",
+             "amount IS NULL OR amount >= 0"),
+            ("ck_ipo_alloc_has_a_figure", "invoice_po_allocations",
+             "quantity IS NOT NULL OR amount IS NOT NULL"),
+        ):
+            conn.execute(_t(f"""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}')
+                    THEN ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check});
+                    END IF;
+                END $$;
+            """))
+        conn.execute(_t("""
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_ipo_allocation_pair
+                ON invoice_po_allocations (link_id, po_item_id, invoice_item_id)
+                NULLS NOT DISTINCT
+        """))
+
     # migration 0076: partial unique index on live AI import jobs.
     # create_all() cannot express a WHERE-filtered unique index, so add it
     # here; without it the duplicate-concurrent-job guard is untested.
@@ -1117,3 +1175,4 @@ def login(client: TestClient, email: str, password: str) -> str:
 
 def auth(token: str) -> dict:
     return {"Authorization": f"Bearer {token}"}
+
