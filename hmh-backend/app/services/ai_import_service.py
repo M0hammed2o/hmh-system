@@ -432,8 +432,18 @@ def _local_copy(document: AIImportDocument) -> tuple[Optional[str], Optional[byt
     if not path:
         return None, None
 
-    # Local disk path (storage falls back to disk when Supabase is unset).
+    # Local disk (storage falls back to disk when Supabase is unset). The
+    # stored path is a *web* path -- "/uploads/<relative>" -- while the bytes
+    # live at UPLOAD_DIR/<relative>. Because that string starts with a slash,
+    # os.path.isabs called it absolute and no UPLOAD_DIR join was ever tried,
+    # so every document on a deployment without Supabase fell through to the
+    # signed-URL branch and failed there with a message about signed URLs,
+    # for a file sitting on the same disk. storage.local_path_for does the
+    # translation the delete path has always done.
     candidates = [path]
+    mapped = storage.local_path_for(path)
+    if mapped:
+        candidates.insert(0, mapped)
     if not os.path.isabs(path):
         candidates.append(os.path.join(settings.UPLOAD_DIR, path))
         candidates.append(os.path.join(os.getcwd(), path))
