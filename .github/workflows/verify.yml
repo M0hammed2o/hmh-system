@@ -81,7 +81,11 @@ jobs:
       PYTHONIOENCODING: utf-8
       DATABASE_URL: postgresql+psycopg2://hmh:ci@localhost:5432/hmh_test
       TEST_DATABASE_URL: postgresql+psycopg2://hmh:ci@localhost:5432/hmh_test
-      SECRET_KEY: ci-only-not-a-real-secret
+      # At least 32 characters, because config.py refuses anything
+      # shorter -- and the first version of this file used a 25-character
+      # string, which is why the backend job died on its first step the
+      # very first time this workflow ever ran. Nothing unlocks with it.
+      SECRET_KEY: ci-only-not-a-real-secret-0000000000000000
       APP_ENV: test
     steps:
       - uses: actions/checkout@v4
