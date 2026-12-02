@@ -321,16 +321,28 @@ def find_existing_payment(
 
 def outstanding_on_invoice(db: Session, invoice) -> Decimal:
     """
-    What is still owed on an invoice, counting only payments that count.
+    What is still owed on an invoice, after credits and after payments.
 
     Used so a receipt settling part of an invoice records a **partial** payment
     rather than overpaying it. Only APPROVED and PAID payments reduce the
     balance; a payment still awaiting approval is a request, not money gone.
+
+    Credit notes reduce it too, which they did not until migration 0088. A
+    supplier credit is money no longer owed, so an invoice part-credited and
+    then paid in full was reading as part-unpaid for ever -- and a receipt
+    settling the credited balance looked like an underpayment. Finding 13 of
+    docs/FINANCIAL_INTEGRITY_AUDIT.md.
     """
     from app.models.enums import PaymentStatus
     from app.models.payment import Payment
+    from app.services.credit_note_service import credited_on_invoice
 
     total = _dec(invoice.total_amount) or Decimal("0")
+
+    # A credit note's own balance is not reduced by credits -- it *is* one.
+    if not getattr(invoice, "is_credit_note", False):
+        total -= credited_on_invoice(db, invoice.id)
+
     settled = Decimal("0")
     # Filtered in SQL against the enum members. A stringified comparison --
     # str(PaymentStatus.APPROVED) is "PaymentStatus.APPROVED" -- matches

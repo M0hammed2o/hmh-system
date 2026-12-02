@@ -32,6 +32,7 @@ passing anywhere else.
 
 import os
 import threading
+from decimal import Decimal
 import uuid
 from datetime import datetime, timezone
 
@@ -592,3 +593,157 @@ def test_replacing_invoice_lines_reports_the_allocations_it_discards(db):
         "replacing lines must report what it discarded, so a confirmed "
         "reconciliation cannot quietly become unreconciled"
     )
+
+
+# ── Credit notes: the same race, one relationship over ───────────────────────
+
+@pytest.fixture()
+def credit_scenario(committed, engine):
+    """
+    One committed invoice worth 1000, and two credit notes each worth 1000.
+
+    Really committed, so the two threads can see it. Each credit on its own
+    may fully credit the invoice; together they must not.
+    """
+    db, created = committed
+    owner = make_user(db, role="OWNER")
+    project = make_project(db, owner["id"])
+    site = make_site(db, project["id"])
+    supplier = make_supplier(db, name=f"Credit Race Supplies {uuid.uuid4().hex[:8]}")
+    db.commit()
+
+    invoice = Invoice(
+        id=uuid.uuid4(), invoice_number=f"INV-CR-{uuid.uuid4().hex[:6]}",
+        supplier_id=uuid.UUID(supplier["id"]),
+        project_id=uuid.UUID(project["id"]), site_id=uuid.UUID(site["id"]),
+        invoice_date=_now().date(), total_amount=1000,
+        status=RecordStatus.DRAFT, document_kind="TAX_INVOICE",
+        captured_by=uuid.UUID(owner["id"]), captured_at=_now(),
+        created_at=_now(), updated_at=_now(),
+    )
+    db.add(invoice)
+    db.commit()
+
+    credit_ids = []
+    for _ in range(2):
+        credit = Invoice(
+            id=uuid.uuid4(), invoice_number=f"CN-CR-{uuid.uuid4().hex[:6]}",
+            supplier_id=uuid.UUID(supplier["id"]),
+            project_id=uuid.UUID(project["id"]), site_id=uuid.UUID(site["id"]),
+            invoice_date=_now().date(), total_amount=-1000,
+            status=RecordStatus.DRAFT, document_kind="CREDIT_NOTE",
+            captured_by=uuid.UUID(owner["id"]), captured_at=_now(),
+            created_at=_now(), updated_at=_now(),
+        )
+        db.add(credit)
+        db.commit()
+        credit_ids.append(credit.id)
+
+    created.extend([invoice])
+    return {
+        "owner_id": uuid.UUID(owner["id"]),
+        "invoice_id": invoice.id,
+        "credit_ids": credit_ids,
+    }
+
+
+def test_two_sessions_cannot_both_fully_credit_the_same_invoice(engine, credit_scenario):
+    """
+    The invoice is worth 1000 and each credit note is worth 1000. Released
+    simultaneously and without the row lock, both read "nothing credited yet",
+    both pass the per-invoice check and both commit -- leaving the invoice
+    credited 2000 against a value of 1000, which is exactly the net-negative
+    state the sequential tests in tests/test_credit_notes.py prove is refused.
+
+    This is finding 13 of docs/FINANCIAL_INTEGRITY_AUDIT.md under
+    concurrency: a check that only holds when requests arrive one at a time is
+    not a check on a financial total.
+    """
+    from app.services import credit_note_service as credits
+
+    invoice_id = credit_scenario["invoice_id"]
+    credit_ids = credit_scenario["credit_ids"]
+    actor = credit_scenario["owner_id"]
+
+    def work(index, session, barrier):
+        session.execute(text("SELECT 1"))
+        barrier.wait()
+        credits.allocate_credit(
+            session,
+            credit_note_id=credit_ids[index],
+            allocations=[{"invoice_id": invoice_id, "amount": 1000.00}],
+            actor_id=actor,
+        )
+        return "allocated"
+
+    results = _run_concurrently(engine, work, count=2)
+    ok = [r for r in results if r and r[0] == "ok"]
+    errors = [r for r in results if r and r[0] == "error"]
+
+    assert len(ok) == 1, f"expected exactly one to succeed, got {results}"
+    assert len(errors) == 1, f"expected exactly one to be refused, got {results}"
+
+    # The invariant, read on a connection of its own.
+    Session = sessionmaker(bind=engine, future=True)
+    check = Session()
+    try:
+        total = credits.credited_on_invoice(check, invoice_id)
+        assert total == Decimal("1000.00"), f"invoice credited {total}; {results}"
+    finally:
+        check.close()
+
+
+def test_the_credit_lock_does_not_serialise_unrelated_invoices(engine, committed):
+    """
+    The lock must not block work that does not conflict. Two credits applied
+    to two different invoices are independent, and both must commit -- a lock
+    that serialised these would make bulk historical capture unusable, which
+    is the workflow the whole external procurement feature exists for.
+    """
+    from app.services import credit_note_service as credits
+
+    db, created = committed
+    owner = make_user(db, role="OWNER")
+    project = make_project(db, owner["id"])
+    site = make_site(db, project["id"])
+    supplier = make_supplier(db, name=f"Parallel Credit {uuid.uuid4().hex[:8]}")
+    db.commit()
+
+    pairs = []
+    for _ in range(2):
+        invoice = Invoice(
+            id=uuid.uuid4(), invoice_number=f"INV-PC-{uuid.uuid4().hex[:6]}",
+            supplier_id=uuid.UUID(supplier["id"]),
+            project_id=uuid.UUID(project["id"]), site_id=uuid.UUID(site["id"]),
+            invoice_date=_now().date(), total_amount=500,
+            status=RecordStatus.DRAFT, document_kind="TAX_INVOICE",
+            captured_by=uuid.UUID(owner["id"]), captured_at=_now(),
+            created_at=_now(), updated_at=_now(),
+        )
+        credit = Invoice(
+            id=uuid.uuid4(), invoice_number=f"CN-PC-{uuid.uuid4().hex[:6]}",
+            supplier_id=uuid.UUID(supplier["id"]),
+            project_id=uuid.UUID(project["id"]), site_id=uuid.UUID(site["id"]),
+            invoice_date=_now().date(), total_amount=-500,
+            status=RecordStatus.DRAFT, document_kind="CREDIT_NOTE",
+            captured_by=uuid.UUID(owner["id"]), captured_at=_now(),
+            created_at=_now(), updated_at=_now(),
+        )
+        db.add_all([invoice, credit])
+        db.commit()
+        created.extend([invoice, credit])
+        pairs.append((credit.id, invoice.id))
+
+    def work(index, session, barrier):
+        session.execute(text("SELECT 1"))
+        barrier.wait()
+        credit_id, invoice_id = pairs[index]
+        credits.allocate_credit(
+            session,
+            credit_note_id=credit_id,
+            allocations=[{"invoice_id": invoice_id, "amount": 500.00}],
+        )
+        return "allocated"
+
+    results = _run_concurrently(engine, work, count=2)
+    assert all(r and r[0] == "ok" for r in results), results
