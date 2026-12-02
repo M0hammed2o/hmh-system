@@ -80,6 +80,24 @@ class Invoice(TimestampMixin, Base):
         nullable=True, index=True,
     )
 
+    # Migration 0088. Why the supplier issued this credit note; NULL on a tax
+    # invoice, and NULL on every credit note captured before 0088 because
+    # there is nothing to infer one from. See
+    # app/models/credit_note_allocation.py for the permitted values.
+    credit_reason: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+
+    # Migration 0088. Whether material physically went back to the supplier.
+    #
+    # Recorded and acted on by nobody, deliberately. Most credit notes are
+    # issued for a price adjustment or an overcharge, where nothing moved; a
+    # credit note is a financial document, and letting one reverse a stock
+    # movement would take material off a site that still has it. The flag is
+    # here so the two cases are distinguishable to a person reconciling stock,
+    # not so that code can act on it.
+    involves_stock_return: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default="false",
+    )
+
     supplier: Mapped["Supplier"] = relationship("Supplier", back_populates="invoices")  # type: ignore[name-defined]
     matching_results: Mapped[list["InvoiceMatchingResult"]] = relationship(
         "InvoiceMatchingResult", back_populates="invoice", cascade="all, delete-orphan"

@@ -432,8 +432,18 @@ def _local_copy(document: AIImportDocument) -> tuple[Optional[str], Optional[byt
     if not path:
         return None, None
 
-    # Local disk path (storage falls back to disk when Supabase is unset).
+    # Local disk (storage falls back to disk when Supabase is unset). The
+    # stored path is a *web* path -- "/uploads/<relative>" -- while the bytes
+    # live at UPLOAD_DIR/<relative>. Because that string starts with a slash,
+    # os.path.isabs called it absolute and no UPLOAD_DIR join was ever tried,
+    # so every document on a deployment without Supabase fell through to the
+    # signed-URL branch and failed there with a message about signed URLs,
+    # for a file sitting on the same disk. storage.local_path_for does the
+    # translation the delete path has always done.
     candidates = [path]
+    mapped = storage.local_path_for(path)
+    if mapped:
+        candidates.insert(0, mapped)
     if not os.path.isabs(path):
         candidates.append(os.path.join(settings.UPLOAD_DIR, path))
         candidates.append(os.path.join(os.getcwd(), path))
@@ -748,6 +758,50 @@ def _auto_post(
         document.status = AIImportDocumentStatus.AWAITING_REVIEW
         db.commit()
         return
+
+    # Re-check the company and project boundary, not just the role.
+    #
+    # After the role check, deliberately. Both refusals stop the post, but
+    # the role is a property of the account that does not depend on project
+    # state, and "this person may not post" is a more useful thing to tell
+    # an operator than "this person cannot reach the project" -- which is
+    # also true of every site role that holds no explicit project row.
+    #
+    # The upload endpoint checked it, but that was a different request and
+    # possibly a different week: a worker runs this later, with no HTTP
+    # request and no dependency to enforce anything. If the uploader's company
+    # access has since been narrowed, or their project assignment removed, or
+    # the document moved to another project, nothing else here would notice --
+    # and the post would create a supplier liability in a company that account
+    # may no longer reach, recorded as that account's own work.
+    #
+    # check_project_access raises HTTPException, which is wrong to let out of a
+    # background worker, so it is translated into the same review fallback the
+    # role check uses. A document that cannot be posted automatically is not an
+    # error; it is a document for a person.
+    from fastapi import HTTPException
+
+    from app.dependencies import check_project_access
+
+    try:
+        check_project_access(db, actor, document.project_id)
+    except HTTPException as exc:
+        document.outcome_reasons = (document.outcome_reasons or []) + [{
+            "code": "AUTO_POST_ACCESS_REVOKED",
+            "message": (
+                f"This document passed every check, but "
+                f"{actor.full_name or actor.email} can no longer reach the "
+                f"project it belongs to, so it was not posted automatically. "
+                f"({getattr(exc, 'detail', 'access denied')})"
+            ),
+            "severity": policy.REVIEW,
+            "field": None,
+        }]
+        document.processing_outcome = AIImportProcessingOutcome.NEEDS_REVIEW
+        document.status = AIImportDocumentStatus.AWAITING_REVIEW
+        db.commit()
+        return
+
     try:
         posting.post_document(db, document, payload, actor)
     except Exception as exc:                        # noqa: BLE001 - degrade to review

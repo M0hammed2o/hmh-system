@@ -114,6 +114,13 @@ COMMON_FIELDS: tuple[str, ...] = (
     "discount_amount",
     "vat_rate",
     "vat_amount",
+    # The part of the total that carries no VAT: a fuel levy, a zero-rated
+    # or exempt line, a separately-stated transport charge. Held apart from
+    # subtotal_amount because it is not in the VAT base -- fold it in and
+    # VAT no longer reconciles against the subtotal, which is the check that
+    # catches a misread digit. Both concrete pro formas in the client's
+    # batch carry one (R468.00 of fuel levy on a R13 253.40 subtotal).
+    "zero_rated_amount",
     "total_amount",
     "delivery_date",
     "payment_terms",
@@ -123,7 +130,8 @@ COMMON_FIELDS: tuple[str, ...] = (
 )
 
 NUMERIC_FIELDS: frozenset[str] = frozenset({
-    "subtotal_amount", "discount_amount", "vat_rate", "vat_amount", "total_amount",
+    "subtotal_amount", "discount_amount", "vat_rate", "vat_amount",
+    "zero_rated_amount", "total_amount",
 })
 
 DATE_FIELDS: frozenset[str] = frozenset({

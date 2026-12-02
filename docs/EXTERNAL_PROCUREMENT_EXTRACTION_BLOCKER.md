@@ -5,18 +5,51 @@ Written for: whoever installs or configures an HMH Construction OS environment.
 Status as at 2026-12-01, measured on the development machine rather than
 assumed. Nothing in this document is a prediction; each line below was run.
 
+## What changed on 2026-12-01
+
+One of the three blockers was a **code and packaging defect, and it has been
+fixed**. The other two are environment configuration and remain.
+
+`document_ai_service` has imported `fitz` (PyMuPDF) in its OCR fallback since
+long before this work, but **PyMuPDF was never listed in `requirements.txt`**.
+That import therefore failed silently in every deployed environment, and the
+rasterisation path it guards had never run once — not locally, not on Render.
+A scanned PDF could not even be turned into a picture, so there was nothing for
+OCR or for a vision provider to read even if either had been configured.
+
+Fixed by: declaring `PyMuPDF` and `Pillow` as dependencies, and routing every
+rasterisation through the new `app/services/pdf_render_service.py`, which also
+downscales pages to the size a provider uses anyway and corrects page rotation
+where an orientation engine is available.
+
+**Verified on all 20 of the client's scans**: every one now renders to a
+1109×1568 page image. 1 000 KB of PDF becomes 7 038 KB of page images, each one
+within the per-image cap.
+
 ## The short version
 
 The import pipeline has three extraction strategies and tries them in order.
-On this machine **all three are unavailable for the 20 scanned HMH
-procurement PDFs**, for three independent reasons. Any one of the three
-fixes below makes the pipeline work on them; the first is the cheapest.
 
 | Strategy | What it needs | State here |
 |---|---|---|
-| 1. Vision (model reads the page image) | `ANTHROPIC_API_KEY`, and `ANTHROPIC_WORKSPACE_ID` where the key requires one | **Not configured** |
-| 2. OCR text + model | A PDF rasteriser, the `tesseract` binary, and the same API key | **Not installed, and no key** |
-| 3. Deterministic parser | Text layer in the PDF, or OCR from strategy 2 | **No text layer in any of the 20 files** |
+| 1. Vision (model reads the page image) | `ANTHROPIC_API_KEY`, and `ANTHROPIC_WORKSPACE_ID` where the key requires one | **Not configured — the only remaining blocker that matters** |
+| 2. OCR text + model | A PDF rasteriser ✅ *(fixed)*, the `tesseract` binary, and the same API key | Rasteriser now present; `tesseract` binary not installed |
+| 3. Deterministic parser | Text layer in the PDF, or OCR from strategy 2 | **No text layer in any of the 20 files** — inherent to a scan, not fixable |
+
+**Setting `ANTHROPIC_API_KEY` alone now makes all 20 documents readable.**
+Before the dependency fix it would not have been enough, because an oversized
+or unsupported document had no image fallback to fall back *to*.
+
+### A second defect found while measuring this
+
+`document_ai_service` reported OCR as available whenever `import pytesseract`
+succeeded. The binding is a thin wrapper around a subprocess, and it is entirely
+normal for the Python package to be installed while the `tesseract` executable
+is not — which is exactly the state of this machine. Every OCR call would then
+raise, while the capability check said OCR was fine.
+
+`pdf_render_service.tesseract_available()` now calls
+`pytesseract.get_tesseract_version()`, which actually runs the binary.
 
 ## Measurements
 

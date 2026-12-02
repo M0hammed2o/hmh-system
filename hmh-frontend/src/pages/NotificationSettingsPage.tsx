@@ -6,8 +6,8 @@
 
 import React, { useEffect, useState } from "react";
 import {
-  Plus, Trash2, Send, CheckCircle2, AlertTriangle,
-  MessageSquare, RefreshCw, Edit2, X, Clock, CreditCard,
+  Plus, Trash2, Send,
+  MessageSquare, RefreshCw, Edit2, Clock, CreditCard,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";

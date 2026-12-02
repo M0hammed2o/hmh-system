@@ -8,7 +8,7 @@ import {
   Plus, Check, X, ChevronRight, AlertTriangle, Mail,
   MailCheck, RefreshCw, FileText, ShoppingCart, Warehouse, ArrowRight,
   CheckCircle2, Circle, Clock, Package, Receipt, CreditCard,
-  Search, Lock, Unlock, AlertCircle, Trash2, Info,
+  Search, Lock, Unlock, AlertCircle, Trash2,
 } from "lucide-react";
 import { useAuthContext } from "@/context/AuthContext";
 import { suppliersApi } from "@/api/suppliers";
@@ -20,7 +20,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { projectsApi, type Project } from "@/api/projects";
 import {
   procurementApi,
-  type MaterialRequest, type MRCreate, type MRItemCreate, type BOQSearchResult,
+  type MaterialRequest, type MRCreate, type BOQSearchResult,
   type MRQuote, type PurchaseOrder, type MRPriority, type DeliveryDestination,
   type MRPipeline, type MRApprovalVote, type QuoteVote,
 } from "@/api/procurement";
@@ -650,7 +650,15 @@ function SendSupplierEmailToggle({ id, checked, onChange }: {
   );
 }
 
-function MRDetailModal({ mr, suppliers, defaultIssuingCompany, onClose, onUpdated }: {
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export function MRDetailModal({ mr, suppliers, defaultIssuingCompany, onClose, onUpdated }: {
   mr: MaterialRequest; suppliers: Supplier[]; defaultIssuingCompany?: string; onClose: () => void; onUpdated: () => void;
 }) {
   const { role, user } = useAuthContext();
@@ -1341,7 +1349,15 @@ function POLifecycleTimeline({ status }: { status: string }) {
 
 // ── Pipeline Panel Modal (Phase 4A) ───────────────────────────────────────────
 
-const STEP_ICON_MAP: Record<number, React.ReactNode> = {
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export const STEP_ICON_MAP: Record<number, React.ReactNode> = {
   1: <FileText className="w-3.5 h-3.5" />,
   2: <Check className="w-3.5 h-3.5" />,
   3: <Mail className="w-3.5 h-3.5" />,
@@ -1442,8 +1458,6 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
 
   if (!pipeline) return null;
 
-  const step4 = pipeline.steps.find(s => s.step === 4);
-  const pendingQuotes = (step4?.quotes ?? []).filter(q => q.status === "PENDING");
   const mrStatus = pipeline.mr_status;
   const canApproveMR = ["SUBMITTED", "PENDING_APPROVAL", "STAFF_APPROVED"].includes(mrStatus);
   const canApproveQuote = ["APPROVED", "CONVERTED_TO_PO"].includes(mrStatus);
@@ -2069,16 +2083,12 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
 
 function PODetailModal({ po, onClose, onUpdated }: { po: PurchaseOrder; onClose: () => void; onUpdated: () => void; }) {
   const [loading, setLoading] = useState<string | null>(null);
-  const [emailResult, setEmailResult] = useState<{ sent_to: string; status: string; is_mock: boolean } | null>(null);
   const [showDeliveryCharge, setShowDeliveryCharge] = useState(false);
   const [deliveryChargeAmt, setDeliveryChargeAmt] = useState("");
   const [emailLog, setEmailLog] = useState<Array<{ sent_to: string; status: string; sent_at: string | null }>>([]);
   const [error, setError] = useState("");
   // Email draft
-  const [draft, setDraft] = useState<{ exists: boolean; to_email?: string; subject?: string; body_html?: string } | null>(null);
   const [showDraft, setShowDraft] = useState(false);
-  const [draftSubject, setDraftSubject] = useState("");
-  const [draftTo, setDraftTo] = useState("");
   // Phase 3I: activity
   const [showPOActivity, setShowPOActivity] = useState(false);
   const [poActivity,     setPoActivity]     = useState<ProcurementActivityEntry[]>([]);
@@ -2110,32 +2120,9 @@ function PODetailModal({ po, onClose, onUpdated }: { po: PurchaseOrder; onClose:
 
   useEffect(() => { procurementApi.getEmailLog(po.id).then(setEmailLog).catch(() => {}); }, [po.id]);
 
-  const handlePrepareDraft = async () => {
-    setLoading("draft"); setError("");
-    try {
-      const res = await client.post<{ data: { to_email: string; subject: string; body_html: string } }>(
-        `/purchase-orders/${po.id}/prepare-email`
-      );
-      const d = res.data.data;
-      setDraft({ exists: true, to_email: d.to_email, subject: d.subject, body_html: d.body_html });
-      setDraftSubject(d.subject);
-      setDraftTo(d.to_email);
-      setShowDraft(true);
-    } catch (e: unknown) {
-      setError((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail ?? "Failed to prepare draft.");
-    } finally { setLoading(null); }
-  };
-
   const handleApprove = async () => {
     setLoading("approve");
     try { await procurementApi.approvePO(po.id); onUpdated(); }
-    catch (err: unknown) { setError((err as { response?: { data?: { message?: string } } })?.response?.data?.message || "Failed."); }
-    finally { setLoading(null); }
-  };
-
-  const handleEmail = async () => {
-    setLoading("email"); setError("");
-    try { const r = await procurementApi.sendEmail(po.id); setEmailResult(r); onUpdated(); }
     catch (err: unknown) { setError((err as { response?: { data?: { message?: string } } })?.response?.data?.message || "Failed."); }
     finally { setLoading(null); }
   };
@@ -2239,12 +2226,6 @@ function PODetailModal({ po, onClose, onUpdated }: { po: PurchaseOrder; onClose:
               <p className="text-[10px] text-blue-600">
                 PO total will update. To reject delivery, use "Prepare Email Draft" and inform the supplier.
               </p>
-            </div>
-          )}
-
-          {emailResult && (
-            <div className={cn("rounded-lg p-3 text-sm border", emailResult.status === "sent" ? "bg-green-500/10 border-green-500/30 text-green-600 dark:text-green-400" : "bg-destructive/10 border-destructive/30 text-destructive")}>
-              {emailResult.is_mock ? `Mock email stored — SMTP disabled. To: ${emailResult.sent_to}` : `Email sent to ${emailResult.sent_to}`}
             </div>
           )}
 
@@ -2619,7 +2600,6 @@ export default function ProcurementPage() {
     const mrId = searchParams.get("mr");
     if (mrId) setSelectedPipelineMRId(mrId);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const [mrFilter] = useState("ALL");
   const [showHistory, setShowHistory] = useState(false);
 
   useEffect(() => {

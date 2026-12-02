@@ -11,7 +11,10 @@ import os
 import subprocess
 import sys
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
+from sqlalchemy.orm import Session
+
+from app.db.session import get_db
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -376,6 +379,14 @@ app.include_router(invoice_items_router, prefix="/api/v1")
 app.include_router(invoice_items_project_router, prefix="/api/v1")
 from app.api.v1.supplier_statements import router as supplier_statements_router
 app.include_router(supplier_statements_router, prefix="/api/v1")
+from app.api.v1.company_access import router as company_access_router
+app.include_router(company_access_router, prefix="/api/v1")
+from app.api.v1.invoice_po_links import router as invoice_po_links_router
+app.include_router(invoice_po_links_router, prefix="/api/v1")
+from app.api.v1.credit_notes import router as credit_notes_router
+app.include_router(credit_notes_router, prefix="/api/v1")
+from app.api.v1.boq_financial import router as boq_financial_router
+app.include_router(boq_financial_router, prefix="/api/v1")
 from app.api.v1.procurement_analytics import router as procurement_analytics_router
 app.include_router(procurement_analytics_router, prefix="/api/v1")
 
@@ -444,7 +455,10 @@ else:
 # ── Internal cron endpoint ───────────────────────────────────────────────────
 
 @app.post("/api/v1/internal/process-notifications", include_in_schema=False)
-async def internal_process_notifications(request: Request):
+async def internal_process_notifications(
+    request: Request,
+    db: Session = Depends(get_db),
+):
     """
     Lightweight endpoint for Render Cron Job / external scheduler.
 
@@ -462,9 +476,20 @@ async def internal_process_notifications(request: Request):
                      request.client.host if request.client else "unknown")
         return JSONResponse({"detail": "Forbidden"}, status_code=403)
 
-    from app.db.session import SessionLocal
     from app.services.notification_service import process_queue
-    _db = SessionLocal()
+    # The session comes from the dependency, not from SessionLocal().
+    #
+    # A session opened inside a handler cannot be redirected, so FastAPI's
+    # dependency_overrides -- how every other route here is tested -- had no
+    # effect on these five internal endpoints. That was not just a coverage
+    # gap: test_whatsapp.py's call to /internal/process-notifications reached
+    # past the test database and tried to connect to the developer's own
+    # DATABASE_URL. On a machine where that database happens to be running,
+    # the suite would have been reading and writing real development data.
+    #
+    # The body below is unchanged, including its rollback and close -- both
+    # remain correct on an injected session, and close() is idempotent.
+    _db = db
     try:
         result = process_queue(_db)
         _log.info("internal_cron queue_drain sent=%d mock=%d failed=%d skipped=%d",
@@ -481,7 +506,10 @@ async def internal_process_notifications(request: Request):
 # ── Internal: drain the AI document import queue ─────────────────────────────
 
 @app.post("/api/v1/internal/process-ai-import", include_in_schema=False)
-async def internal_process_ai_import(request: Request):
+async def internal_process_ai_import(
+    request: Request,
+    db: Session = Depends(get_db),
+):
     """
     External safety net for the AI Document Import queue.
 
@@ -503,9 +531,20 @@ async def internal_process_ai_import(request: Request):
                      request.client.host if request.client else "unknown")
         return JSONResponse({"detail": "Forbidden"}, status_code=403)
 
-    from app.db.session import SessionLocal
     from app.services.ai_import_worker import drain_once
-    _db = SessionLocal()
+    # The session comes from the dependency, not from SessionLocal().
+    #
+    # A session opened inside a handler cannot be redirected, so FastAPI's
+    # dependency_overrides -- how every other route here is tested -- had no
+    # effect on these five internal endpoints. That was not just a coverage
+    # gap: test_whatsapp.py's call to /internal/process-notifications reached
+    # past the test database and tried to connect to the developer's own
+    # DATABASE_URL. On a machine where that database happens to be running,
+    # the suite would have been reading and writing real development data.
+    #
+    # The body below is unchanged, including its rollback and close -- both
+    # remain correct on an injected session, and close() is idempotent.
+    _db = db
     try:
         result = drain_once(_db)
         if result.get("processed") or result.get("failed") or result.get("reclaimed"):
@@ -522,7 +561,10 @@ async def internal_process_ai_import(request: Request):
 # ── Internal: apply the AI document import retention policy ──────────────────
 
 @app.post("/api/v1/internal/ai-import-retention", include_in_schema=False)
-async def internal_ai_import_retention(request: Request):
+async def internal_ai_import_retention(
+    request: Request,
+    db: Session = Depends(get_db),
+):
     """
     Scheduled retention cleanup for imported document files.
 
@@ -547,9 +589,20 @@ async def internal_ai_import_retention(request: Request):
 
     apply = str(request.query_params.get("apply", "")).lower() in ("1", "true", "yes")
 
-    from app.db.session import SessionLocal
     from app.services.ai_import_service import purge_expired_documents
-    _db = SessionLocal()
+    # The session comes from the dependency, not from SessionLocal().
+    #
+    # A session opened inside a handler cannot be redirected, so FastAPI's
+    # dependency_overrides -- how every other route here is tested -- had no
+    # effect on these five internal endpoints. That was not just a coverage
+    # gap: test_whatsapp.py's call to /internal/process-notifications reached
+    # past the test database and tried to connect to the developer's own
+    # DATABASE_URL. On a machine where that database happens to be running,
+    # the suite would have been reading and writing real development data.
+    #
+    # The body below is unchanged, including its rollback and close -- both
+    # remain correct on an injected session, and close() is idempotent.
+    _db = db
     try:
         result = purge_expired_documents(_db, dry_run=not apply)
         if result.get("purged_count"):
@@ -568,7 +621,10 @@ async def internal_ai_import_retention(request: Request):
 # ── Internal: send daily WhatsApp summary ────────────────────────────────────
 
 @app.post("/api/v1/internal/send-daily-summary", include_in_schema=False)
-async def internal_send_daily_summary(request: Request):
+async def internal_send_daily_summary(
+    request: Request,
+    db: Session = Depends(get_db),
+):
     """
     Cron-triggered daily WhatsApp summary (6 pm).
 
@@ -590,14 +646,24 @@ async def internal_send_daily_summary(request: Request):
                      request.client.host if request.client else "unknown")
         return JSONResponse({"detail": "Forbidden"}, status_code=403)
 
-    from app.db.session import SessionLocal
     from app.services.notification_service import build_daily_summary_text, enqueue_for_alert, process_queue
     from app.services.alert_service import AlertStatus
     from app.models.alert import SystemAlert
     from app.models.enums import AlertSeverity, AlertType
     from datetime import datetime, timezone
-
-    _db = SessionLocal()
+    # The session comes from the dependency, not from SessionLocal().
+    #
+    # A session opened inside a handler cannot be redirected, so FastAPI's
+    # dependency_overrides -- how every other route here is tested -- had no
+    # effect on these five internal endpoints. That was not just a coverage
+    # gap: test_whatsapp.py's call to /internal/process-notifications reached
+    # past the test database and tried to connect to the developer's own
+    # DATABASE_URL. On a machine where that database happens to be running,
+    # the suite would have been reading and writing real development data.
+    #
+    # The body below is unchanged, including its rollback and close -- both
+    # remain correct on an injected session, and close() is idempotent.
+    _db = db
     try:
         now = datetime.now(timezone.utc)
         text = build_daily_summary_text(_db)
@@ -637,7 +703,10 @@ async def internal_send_daily_summary(request: Request):
 # ── Internal: scan invoices for approaching/overdue payment due dates ─────────
 
 @app.post("/api/v1/internal/scan-payment-due", include_in_schema=False)
-async def internal_scan_payment_due(request: Request):
+async def internal_scan_payment_due(
+    request: Request,
+    db: Session = Depends(get_db),
+):
     """
     Cron-triggered daily scan for invoices approaching or past their payment due date.
 
@@ -657,10 +726,20 @@ async def internal_scan_payment_due(request: Request):
                      request.client.host if request.client else "unknown")
         return JSONResponse({"detail": "Forbidden"}, status_code=403)
 
-    from app.db.session import SessionLocal
     from app.services.payment_due_service import scan_payment_due
-
-    _db = SessionLocal()
+    # The session comes from the dependency, not from SessionLocal().
+    #
+    # A session opened inside a handler cannot be redirected, so FastAPI's
+    # dependency_overrides -- how every other route here is tested -- had no
+    # effect on these five internal endpoints. That was not just a coverage
+    # gap: test_whatsapp.py's call to /internal/process-notifications reached
+    # past the test database and tried to connect to the developer's own
+    # DATABASE_URL. On a machine where that database happens to be running,
+    # the suite would have been reading and writing real development data.
+    #
+    # The body below is unchanged, including its rollback and close -- both
+    # remain correct on an injected session, and close() is idempotent.
+    _db = db
     try:
         result = scan_payment_due(_db)
         _log.info("scan_payment_due_cron %s", result)
@@ -961,6 +1040,20 @@ def run_demo_seed_once() -> None:
     should_seed = os.getenv("RUN_STARTUP_SEED", "false").lower() == "true"
     if not should_seed:
         _log.debug("Startup seed skipped (RUN_STARTUP_SEED not set).")
+        return
+
+    # One of these scripts creates or alters the owner account. It used to do
+    # that with a password written into the repository, and running it here
+    # reset a working administrator login on every boot and wrote the password
+    # into the deploy log. The scripts now refuse a production environment
+    # themselves; this says so at the call site too, because a flag left on
+    # after a one-off bootstrap is exactly the kind of thing nobody revisits.
+    if (os.getenv("APP_ENV") or "").strip().lower() in {"production", "prod", "live"}:
+        _log.warning(
+            "Startup seed skipped: RUN_STARTUP_SEED is set but APP_ENV is "
+            "production. Seeding an account is a deliberate operation -- run "
+            "the script by hand, with a password supplied in the environment."
+        )
         return
 
     base_dir = os.path.dirname(os.path.abspath(__file__))

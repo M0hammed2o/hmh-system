@@ -49,6 +49,14 @@ from app.models.quotation import Quotation
 from app.models.procurement_reconciliation import ProcurementReconciliation
 from app.models.invoice_delivery_link import InvoiceDeliveryAllocation, InvoiceDeliveryLink
 from app.models.invoice_item import InvoiceItem
+from app.models.credit_note_allocation import (  # noqa: F401
+    CREDIT_REASONS,
+    CreditNoteAllocation,
+)
+from app.models.invoice_purchase_order_link import (
+    InvoicePOAllocation,
+    InvoicePurchaseOrderLink,
+)
 from app.models.work_done import SubcontractorWorkDone
 from app.models.warehouse_transfer import WarehouseTransferRequest, WarehouseTransferVote
 from app.models.progress_claim import MunicipalityProgressClaim, ProgressClaimLine, ProgressClaimEvidence

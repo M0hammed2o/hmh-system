@@ -215,7 +215,47 @@ class CreditNoteCreate(BaseModel):
     total_amount: float = Field(gt=0)
     vat_rate_used: Optional[float] = None
     reason: Optional[str] = None
+
+    # Migration 0088. Why the supplier issued it, from the fixed set in
+    # app/models/credit_note_allocation.py. `reason` above is free text the
+    # operator types; this is the classification a report can group by.
+    credit_reason: Optional[
+        Literal[
+            "RETURN", "PRICE_ADJUSTMENT", "DAMAGED",
+            "SHORT_DELIVERY", "OVERCHARGE", "OTHER",
+        ]
+    ] = None
+
+    # Whether material physically went back to the supplier. Recorded and
+    # acted on by nobody: a credit note is a financial document, and letting
+    # one reverse a stock movement would take material off a site that still
+    # has it. A return is captured against the physical movement, by a person.
+    involves_stock_return: bool = False
+
     items: list[InvoiceItemWrite] = Field(default_factory=list)
+
+
+class CreditAllocationWrite(BaseModel):
+    """One apportionment of a credit note to an invoice, or to one of its lines."""
+
+    invoice_id: uuid.UUID
+    # Left unset, the credit applies to the invoice as a whole -- which is all
+    # a header-only invoice can support. Set, it is traceable to the material
+    # it concerns.
+    invoice_item_id: Optional[uuid.UUID] = None
+    amount: float = Field(gt=0)
+    note: Optional[str] = None
+
+
+class CreditAllocationRequest(BaseModel):
+    """Apportion a credit note across the invoices it covers."""
+
+    allocations: list[CreditAllocationWrite] = Field(min_length=1)
+    # Clears this credit note's existing allocations first, so an operator can
+    # correct an apportionment without deleting rows by hand. The over-credit
+    # check then runs against the new set, so a correction cannot slip past it
+    # by being applied on top of the old one.
+    replace: bool = False
 
 
 class HeaderReconciliation(BaseModel):

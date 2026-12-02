@@ -5,18 +5,18 @@ tests/audit/external-procurement.spec.mjs drives in a browser.
 Six documents, because the screen behaves differently for each and the
 differences are the point of the change:
 
-  Invoice 85956          quotes "delivery note 89533" in its notes, and that
+  Invoice 40156          quotes "delivery note 40258" in its notes, and that
                          delivery note exists. An explicit cross-reference is
                          a fact read off the paper, so this pair is linked
                          automatically and shows as confirmed.
 
-  Invoice 86012          same supplier, same site, invoiced the day after a
+  Invoice 40157          same supplier, same site, invoiced the day after a
                          delivery, and quotes nothing. This is the case the
                          feature exists for: a real candidate on
                          circumstantial evidence alone, which must be
                          proposed and must NOT be auto-confirmed.
 
-  Delivery note 89533    40 bags of cement and 6 m3 of concrete, with lines
+  Delivery note 40258    40 bags of cement and 6 m3 of concrete, with lines
                          whose descriptions differ in case and punctuation
                          from the invoice's. The line matcher has to pair
                          them anyway, which is what makes it worth having.
@@ -197,7 +197,7 @@ def seed() -> None:
         # purpose: a line matcher that only handles exact strings is no use
         # on real supplier paperwork.
         _delivery(db, project=project, site=site, supplier=supplier, owner=owner,
-                  reference="89533", days_ago=9, lines=[
+                  reference="40258", days_ago=9, lines=[
                       ("Cement 42.5N 50kg bag", 40, "bag"),
                       ("32MPa Concrete", 6, "m3"),
                   ])
@@ -213,8 +213,8 @@ def seed() -> None:
 
         print("Invoices:")
         _invoice(db, project=project, site=site, supplier=supplier, owner=owner,
-                 number="85956", total=5750.00, days_ago=8,
-                 notes="Ref delivery note 89533",
+                 number="40156", total=5750.00, days_ago=8,
+                 notes="Ref delivery note 40258",
                  lines=[
                      {"description": "CEMENT 42,5N 50KG BAG", "quantity": 40,
                       "unit": "bag", "unit_price_excl_vat": 50, "vat_rate": 15},
@@ -227,7 +227,7 @@ def seed() -> None:
         # day after the delivery — a real candidate on circumstance alone,
         # which has to be proposed rather than confirmed.
         _invoice(db, project=project, site=site, supplier=supplier, owner=owner,
-                 number="86012", total=1208.00, days_ago=3,
+                 number="40157", total=1208.00, days_ago=3,
                  lines=[
                      {"description": "River Sand", "quantity": 8, "unit": "m3",
                       "unit_price_excl_vat": 131.30, "vat_rate": 15},

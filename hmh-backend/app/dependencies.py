@@ -5,7 +5,7 @@ These are the shared building blocks that route handlers inject via Depends().
 """
 
 import uuid
-from typing import Annotated
+from typing import Annotated, Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -167,6 +167,55 @@ _PROJECT_ACCESS_BYPASS = {
 }
 
 
+def accessible_company_ids(db: Session, user: User) -> Optional[set[uuid.UUID]]:
+    """
+    The companies this user may reach, or ``None`` meaning "every company".
+
+    ``None`` is not "no companies" — it is the unrestricted answer, and callers
+    must branch on ``is None`` before treating the result as a filter. An empty
+    set genuinely means the user may reach nothing, which is the correct outcome
+    for a LISTED_COMPANIES account with no grants.
+    """
+    if getattr(user, "company_scope", "ALL_COMPANIES") == "ALL_COMPANIES":
+        return None
+
+    from app.models.access import UserCompanyAccess
+    rows = (
+        db.query(UserCompanyAccess.company_id)
+        .filter(UserCompanyAccess.user_id == user.id)
+        .all()
+    )
+    return {row[0] for row in rows}
+
+
+def user_reaches_company(
+    db: Session,
+    user: User,
+    company_id: Optional[uuid.UUID],
+) -> bool:
+    """
+    Whether this user may work inside the given company.
+
+    A ``company_id`` of ``None`` — a project with no company recorded — is
+    reachable only by an ALL_COMPANIES account. Allowing everyone through on a
+    null would reopen the whole gap through any record whose company was never
+    set, which is the most likely state for exactly the old data this boundary
+    is meant to contain.
+    """
+    allowed = accessible_company_ids(db, user)
+    if allowed is None:
+        return True
+    if company_id is None:
+        return False
+    return company_id in allowed
+
+
+def _project_company_id(db: Session, project_id: uuid.UUID) -> Optional[uuid.UUID]:
+    from app.models.project import Project
+    row = db.query(Project.company_id).filter(Project.id == project_id).first()
+    return row[0] if row else None
+
+
 def check_project_access(
     db: Session,
     user: User,
@@ -175,17 +224,45 @@ def check_project_access(
     """
     Raise HTTP 403 if the user does not have access to the given project.
 
-    Office-level roles (OWNER, OFFICE_ADMIN, OFFICE_USER, PROCUREMENT_LEAD, READ_ONLY)
-    have company-wide access and bypass this check.
-    Site-level roles (SITE_MANAGER, SITE_STAFF, SITE_MANAGER_VIEW) must have an
-    explicit UserProjectAccess record.
+    Two independent boundaries, applied in this order:
 
-    Call this after fetching a resource by ID to enforce project isolation.
-    Example::
+    1. **Company.** Every role, including OWNER, must be able to reach the
+       project's company. An account scoped to ALL_COMPANIES passes this
+       trivially, which is what group management needs; an account scoped to
+       LISTED_COMPANIES passes only for the companies granted to it.
+
+    2. **Project.** Site-level roles (SITE_MANAGER, SITE_STAFF,
+       SITE_MANAGER_VIEW) must additionally hold an explicit UserProjectAccess
+       row. Office-level roles are company-wide within the companies they reach.
+
+    Before migration 0086 only step 2 existed, and the five roles in
+    ``_PROJECT_ACCESS_BYPASS`` skipped it — so "company-wide" was system-wide,
+    because no company boundary was recorded anywhere. Step 1 is that boundary.
+
+    Call this after fetching a resource by ID to enforce isolation::
 
         po = _get_po_or_404(db, po_id)
         check_project_access(db, current_user, po.project_id)
     """
+    # 1 — company boundary, applied to every role.
+    if getattr(user, "company_scope", "ALL_COMPANIES") != "ALL_COMPANIES":
+        company_id = _project_company_id(db, project_id)
+        if not user_reaches_company(db, user, company_id):
+            _auth_log.warning(
+                "company_access_denied user=%s project=%s company=%s role=%s",
+                user.id, project_id, company_id, user.role,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "You do not have access to this project's resources."
+                    if company_id is not None else
+                    "This project has no company recorded, so access to it cannot be "
+                    "established. Ask an administrator to set the project's company."
+                ),
+            )
+
+    # 2 — project boundary, for site-level roles only.
     if user.role in _PROJECT_ACCESS_BYPASS:
         return
 
@@ -207,3 +284,34 @@ def check_project_access(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="You do not have access to this project's resources.",
         )
+
+
+def accessible_project_ids(db: Session, user: User) -> Optional[set[uuid.UUID]]:
+    """
+    Every project id this user may reach, or ``None`` for "no restriction".
+
+    This is the query-level counterpart to ``check_project_access``. A list
+    endpoint that fetches rows and then checks each one leaks the *count* and the
+    pagination shape even when it hides the rows; filtering in the query does not.
+    """
+    from app.models.access import UserProjectAccess
+    from app.models.project import Project
+
+    companies = accessible_company_ids(db, user)
+    unrestricted_role = user.role in _PROJECT_ACCESS_BYPASS
+
+    if companies is None and unrestricted_role:
+        return None
+
+    q = db.query(Project.id)
+    if companies is not None:
+        # Projects with no company are deliberately excluded here, matching
+        # user_reaches_company: an unestablished owner is not an open door.
+        q = q.filter(Project.company_id.in_(companies)) if companies else q.filter(False)
+    if not unrestricted_role:
+        q = q.join(
+            UserProjectAccess,
+            (UserProjectAccess.project_id == Project.id)
+            & (UserProjectAccess.user_id == user.id),
+        )
+    return {row[0] for row in q.all()}

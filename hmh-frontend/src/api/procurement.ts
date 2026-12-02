@@ -37,7 +37,18 @@ export interface ProcurementActivityEntry {
 
 export type MRPriority = "URGENT" | "HIGH" | "NORMAL" | "LOW";
 export type DeliveryDestination = "MAIN_WAREHOUSE" | "SITE_STORE" | "LOT" | "PICKUP";
-export type POStatus = MRStatus;
+// Not `= MRStatus`. A purchase order and a material request share early
+// states and then diverge: only a PO is SENT to a supplier, confirmed by
+// one, matched, invoiced or paid. Aliasing the two made `po.status ===
+// "SENT"` an impossible comparison, so the "Supplier Confirmed" button
+// was unreachable to the compiler. Mirrors RecordStatus in
+// app/models/enums.py.
+export type POStatus =
+  | "DRAFT" | "SUBMITTED" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED"
+  | "SENT" | "SUPPLIER_CONFIRMED"
+  | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED"
+  | "MATCHED" | "INVOICED" | "PARTIALLY_PAID" | "OVERPAID" | "PAID"
+  | "CANCELLED" | "CLOSED" | "CONVERTED_TO_PO";
 
 export interface MRItem {
   id: string;

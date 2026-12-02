@@ -186,7 +186,11 @@ def compute_line(
     # to store it, so it is dropped here with a warning rather than causing
     # an opaque constraint violation at commit.
     if vat_treatment != VAT_STANDARD:
-        if out.vat_amount not in (None, Decimal("0.00")) or out.vat_rate not in (None, Decimal("0.00")):
+        carried_vat = (
+            out.vat_amount not in (None, Decimal("0.00"))
+            or out.vat_rate not in (None, Decimal("0.00"))
+        )
+        if carried_vat:
             out.warnings.append(
                 f"A {vat_treatment.replace('_', ' ').lower()} line cannot carry VAT. "
                 f"The rate and amount read from the document were not stored."
@@ -194,7 +198,51 @@ def compute_line(
         out.vat_rate = None
         out.vat_amount = Decimal("0.00")
         out.derived.append("vat_amount")
+
+        # The VAT-inclusive total printed beside a rejected VAT figure has to
+        # go with it. Keeping it left the row not adding up — excl 1 000.00,
+        # VAT 0.00, incl 1 150.00 — and `line_totals` then reported R150.00 of
+        # VAT inside the inclusive total with R0.00 of VAT recorded against it,
+        # so a VAT return built off the per-treatment breakdown was wrong by
+        # that much on every such line.
+        #
+        # The printed-figure rule still holds for everything we have reason to
+        # trust. We have no reason to trust this one: it was computed from a
+        # VAT amount the same document says cannot exist. On a line carrying no
+        # VAT the inclusive total *is* the exclusive total.
+        if carried_vat and out.line_total_excl_vat is not None:
+            if (
+                out.line_total_incl_vat is not None
+                and out.line_total_incl_vat != out.line_total_excl_vat
+            ):
+                out.warnings.append(
+                    f"The printed VAT-inclusive total {out.line_total_incl_vat} was "
+                    f"derived from VAT this line cannot carry, so it was replaced with "
+                    f"the exclusive total {out.line_total_excl_vat}."
+                )
+                out.line_total_incl_vat = out.line_total_excl_vat
+                out.derived.append("line_total_incl_vat")
     else:
+        # A line printed VAT-inclusive with its VAT stated, and no exclusive
+        # figure. Common on a till slip and on the smaller merchants' invoices,
+        # where the exclusive column simply is not printed.
+        #
+        # Without this the exclusive total stayed None while the inclusive one
+        # was right, so `subtotal_excl_vat` understated the invoice by the
+        # whole of that line while `total_incl_vat` was correct -- which makes
+        # the two headline figures disagree by an amount no VAT rate explains.
+        # Deriving it is subtraction, not an estimate: incl minus vat is excl
+        # by definition, and both figures came off the document.
+        if (
+            out.line_total_excl_vat is None
+            and out.line_total_incl_vat is not None
+            and out.vat_amount is not None
+        ):
+            out.line_total_excl_vat = _q(
+                out.line_total_incl_vat - out.vat_amount, MONEY,
+            )
+            out.derived.append("line_total_excl_vat")
+
         if out.vat_rate is None and out.vat_amount is None:
             fallback = _dec(default_vat_rate)
             if fallback is not None:
@@ -345,6 +393,21 @@ def reconcile_against_header(db: Session, invoice_id: uuid.UUID) -> dict:
     totals = line_totals(db, invoice_id)
     header_total = _dec(invoice.total_amount) or Decimal("0")
 
+    # A credit note's header is negative — that is the whole point of the
+    # convention, so every existing `sum(total_amount)` nets it without a
+    # special case. Its *lines* are positive and cannot be otherwise:
+    # InvoiceItemWrite constrains quantity to gt=0 and migration 0084's
+    # ck_invoice_item_quantity_positive enforces it in the database.
+    #
+    # Comparing the two directly therefore reported a DISCREPANCY of exactly
+    # twice the value on every credit note that carried lines — permanently,
+    # and in the one state this function documents as never auto-resolvable,
+    # so it silted up the review queue with findings that were never real.
+    # `material_position` and `boq_financial_service` already compensate for
+    # the same asymmetry; this was the consumer that did not.
+    if getattr(invoice, "document_kind", "TAX_INVOICE") == "CREDIT_NOTE":
+        header_total = abs(header_total)
+
     if totals["line_count"] == 0:
         return {
             "state": "NO_LINES",
@@ -404,6 +467,60 @@ def _validate_choice(value: str, allowed: tuple[str, ...], field: str) -> str:
             f"{field} must be one of {', '.join(allowed)}; got '{value}'."
         )
     return value
+
+
+def _checked_boq_item_id(db: Session, boq_item_id, project_id):
+    """
+    Refuse a BOQ item that belongs to another project.
+
+    `boq_item_id` is the field that routes money to a cost line, and it was
+    taken straight from the request. A line on project A pointing at a BOQ item
+    of project B is counted in A's `allocated_to_boq_excl_vat` — the report
+    scopes its query by the *invoice's* project — but dropped from A's per-item
+    listing, which only walks A's own BOQ items. The project total and the sum
+    of the rows under it then disagree, with nothing anywhere saying why.
+
+    The same care is already taken over a line's `project_id` a few lines
+    above; this is the field that actually decides where the cost lands.
+    """
+    if boq_item_id is None:
+        return None
+
+    from app.models.boq import BOQHeader, BOQItem, BOQSection
+
+    owner = (
+        db.query(BOQHeader.project_id)
+        .join(BOQSection, BOQSection.boq_header_id == BOQHeader.id)
+        .join(BOQItem, BOQItem.boq_section_id == BOQSection.id)
+        .filter(BOQItem.id == boq_item_id)
+        .first()
+    )
+    if owner is None:
+        raise ValidationError("That BOQ item does not exist.")
+    if project_id is not None and owner[0] != project_id:
+        raise ValidationError(
+            "That BOQ item belongs to a different project from this invoice line. "
+            "Allocating to it would add the cost to this project's total while "
+            "leaving it out of the per-item breakdown, so the two would disagree."
+        )
+    return boq_item_id
+
+
+def _checked_site_id(db: Session, site_id, project_id):
+    """Refuse a site from another project, for the same reason."""
+    if site_id is None:
+        return None
+
+    from app.models.site import Site
+
+    owner = db.query(Site.project_id).filter(Site.id == site_id).first()
+    if owner is None:
+        raise ValidationError("That site does not exist.")
+    if project_id is not None and owner[0] != project_id:
+        raise ValidationError(
+            "That site belongs to a different project from this invoice line."
+        )
+    return site_id
 
 
 def _build(
@@ -496,8 +613,10 @@ def _build(
         line_total_incl_vat=maths.line_total_incl_vat,
         line_type=line_type,
         project_id=line_project_id,
-        site_id=data.get("site_id"),
-        boq_item_id=data.get("boq_item_id"),
+        site_id=_checked_site_id(db, data.get("site_id"), line_project_id or invoice.project_id),
+        boq_item_id=_checked_boq_item_id(
+            db, data.get("boq_item_id"), line_project_id or invoice.project_id
+        ),
         source_document_id=data.get("source_document_id"),
         extraction_confidence=_q(_dec(data.get("extraction_confidence")), Decimal("0.001")),
         source=source,

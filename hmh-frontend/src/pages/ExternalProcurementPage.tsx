@@ -27,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import ExternalInvoiceDialog from "@/components/procurement/ExternalInvoiceDialog";
 import LineMatchDialog from "@/components/procurement/LineMatchDialog";
+import LifecyclePanel from "@/components/procurement/LifecyclePanel";
 import StatementReconcileDialog from "@/components/procurement/StatementReconcileDialog";
 
 const money = (n: number | null | undefined) =>
@@ -35,13 +36,14 @@ const money = (n: number | null | undefined) =>
 const day = (iso: string | null | undefined) =>
   iso ? new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" }) : "—";
 
-type Tab = "suggested" | "invoices" | "deliveries" | "materials";
+type Tab = "suggested" | "invoices" | "deliveries" | "materials" | "lifecycle";
 
 const TABS: { key: Tab; label: string }[] = [
   { key: "suggested", label: "Suggested matches" },
   { key: "invoices", label: "Unmatched invoices" },
   { key: "deliveries", label: "Unmatched delivery notes" },
   { key: "materials", label: "Material position" },
+  { key: "lifecycle", label: "Money position" },
 ];
 
 type Dialog = null | { kind: "invoice" } | { kind: "credit_note" }
@@ -63,7 +65,13 @@ export default function ExternalProcurementPage() {
   const [dialog, setDialog] = useState<Dialog>(null);
 
   useEffect(() => {
-    void projectsApi.list().then((rows) => {
+    // `.items`, not the response itself: projectsApi.list() returns a page
+    // object. Treating it as an array made projects.map() throw on first
+    // render, so this screen rendered nothing at all -- a blank page, not a
+    // broken control. Every other page in the app reads `.items`; this was
+    // the one that did not.
+    void projectsApi.list().then((page) => {
+      const rows = page.items ?? [];
       setProjects(rows);
       setProjectId((current) => current || rows[0]?.id || "");
     }).catch(() => setError("Could not load projects."));
@@ -265,8 +273,10 @@ export default function ExternalProcurementPage() {
                   </article>
                 ))}
               </div>
-        ) : (
+        ) : tab === "materials" ? (
           <MaterialPositionTable position={materials} />
+        ) : (
+          <LifecyclePanel projectId={projectId} />
         )}
 
       {dialog?.kind === "invoice" && (

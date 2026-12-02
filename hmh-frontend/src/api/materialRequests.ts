@@ -1,6 +1,15 @@
 import client from "./client";
 
-export type MRStatus = "DRAFT" | "SUBMITTED" | "APPROVED" | "REJECTED";
+// The four states this listed were a subset of what the API returns: an
+// MR also sits at PENDING_APPROVAL and STAFF_APPROVED (two-stage vote
+// approval) and ends at CONVERTED_TO_PO or CLOSED. The short union made
+// the project warehouse dispatch queue filter on a state tsc said could
+// not occur. Mirrors RecordStatus in app/models/enums.py.
+export type MRStatus =
+  | "DRAFT" | "SUBMITTED" | "PENDING_APPROVAL" | "STAFF_APPROVED"
+  | "APPROVED" | "REJECTED"
+  | "CONVERTED_TO_PO" | "ORDERED" | "PARTIALLY_RECEIVED" | "RECEIVED"
+  | "INVOICED" | "CLOSED" | "CANCELLED";
 export type ProcurementCategory = "MATERIAL" | "FUEL";
 
 export interface MRItem {
@@ -44,7 +53,13 @@ export interface MaterialRequest {
 
 export interface MRItemCreate {
   description: string;
-  quantity_requested: number;
+  // `requested_quantity` is canonical. app/schemas/material_request.py
+  // accepts either spelling via AliasChoices and normalises to this one;
+  // `quantity_requested` is kept only for callers written against the
+  // older name.
+  requested_quantity: number;
+  /** @deprecated legacy alias -- send `requested_quantity`. */
+  quantity_requested?: number;
   unit?: string | null;
   item_id?: string | null;
   boq_item_id?: string | null;

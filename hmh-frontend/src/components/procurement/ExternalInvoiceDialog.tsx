@@ -235,7 +235,7 @@ export default function ExternalInvoiceDialog({
             </label>
             <input id="ei-number" value={number} disabled={saving}
               onChange={(e) => setNumber(e.target.value)}
-              placeholder={isCredit ? "CN-00142" : "85956"}
+              placeholder={isCredit ? "CN-00142" : "40156"}
               className="mt-1 h-10 w-full rounded-md border bg-background px-3 text-sm" />
           </div>
           <div>

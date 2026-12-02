@@ -44,7 +44,7 @@ derived from Payment rows by `payment_service`.
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
@@ -158,8 +158,8 @@ def _mentions(haystack_fields: Iterable[Optional[str]], reference: Optional[str]
     """
     Does any of these fields quote this document reference?
 
-    Compared on the punctuation-stripped key, because "DN 89533", "89533" and
-    "dn-89533" are the same number written three ways, and a supplier will
+    Compared on the punctuation-stripped key, because "DN 40258", "40258" and
+    "dn-40258" are the same number written three ways, and a supplier will
     use all three across one month of paperwork.
     """
     key = _ref_key(reference)
@@ -458,9 +458,17 @@ def propose_for_delivery(
     return _propose(
         db, invoice=None,
         deliveries=[delivery],
+        # Credit notes are excluded here for the same reason rematch_project
+        # excludes them on the forward pass: matching one against a delivery
+        # note as though it were an invoice shows the material as paid for
+        # twice. The forward pass had the filter and this one did not, so a
+        # credit note whose notes happened to quote the delivery number scored
+        # as an explicit reference and — because rematch_project confirms
+        # explicit matches automatically — was linked with no human in the loop.
         invoices=db.query(Invoice).filter(
             Invoice.supplier_id == delivery.supplier_id,
             Invoice.project_id == delivery.project_id,
+            Invoice.document_kind != "CREDIT_NOTE",
         ).all(),
         actor_id=actor_id, limit=limit, auto_confirm_explicit=auto_confirm_explicit,
     )
@@ -541,11 +549,98 @@ def _get_link(db: Session, link_id: uuid.UUID) -> InvoiceDeliveryLink:
     return link
 
 
+def assert_allocations_within_limits(db: Session, link: InvoiceDeliveryLink) -> None:
+    """
+    Re-check a link's existing allocations against what was delivered and invoiced.
+
+    The over-allocation guards in `set_allocations` are gated on the link
+    already being CONFIRMED, which is right while a link is only a proposal:
+    a suggestion that happens to over-claim should not be refused outright, it
+    should be correctable. But it left a hole on the ordinary path a person
+    actually takes --
+
+        propose  ->  set allocations  ->  confirm
+
+    -- because nothing re-checked the allocations when the status changed. A
+    link could be proposed, allocated 200 bags against 50 delivered, and then
+    confirmed, at which point the over-allocation became real and permanent:
+    the delivery reports OVER_INVOICED after the fact, and a legitimate second
+    invoice for the remaining bags is refused because 200 is already claimed.
+
+    Called by `confirm_link` before the status moves. Raises ValidationError
+    naming both figures, so the fix is obvious from the message.
+    """
+    allocations = (
+        db.query(InvoiceDeliveryAllocation)
+        .filter(InvoiceDeliveryAllocation.link_id == link.id)
+        .all()
+    )
+    if not allocations:
+        return
+
+    # Delivery side: everything claimed against each delivered line, by this
+    # link and by every other confirmed one.
+    by_delivery_item: dict = {}
+    for row in allocations:
+        if row.allocated_quantity is None:
+            continue
+        by_delivery_item.setdefault(row.delivery_item_id, 0.0)
+        by_delivery_item[row.delivery_item_id] += float(row.allocated_quantity)
+
+    for delivery_item_id, requested in by_delivery_item.items():
+        item = db.get(DeliveryItem, delivery_item_id)
+        if item is None:
+            continue
+        received = float(item.quantity_received or 0)
+        claimed_elsewhere = _confirmed_allocated_quantity(
+            db, delivery_item_id, excluding_link_id=link.id
+        )
+        if requested + claimed_elsewhere > received + 1e-6:
+            raise ValidationError(
+                f"This link cannot be confirmed: it allocates {requested:g} of "
+                f"\"{item.description}\", {received:g} was delivered"
+                + (
+                    f", and other confirmed invoices already account for "
+                    f"{claimed_elsewhere:g}"
+                    if claimed_elsewhere else ""
+                )
+                + ". Correct the allocation before confirming it."
+            )
+
+    # Invoice side: the same question from the other document.
+    by_invoice_item: dict = {}
+    for row in allocations:
+        if row.invoice_item_id is None or row.allocated_quantity is None:
+            continue
+        by_invoice_item.setdefault(row.invoice_item_id, 0.0)
+        by_invoice_item[row.invoice_item_id] += float(row.allocated_quantity)
+
+    for invoice_item_id, requested in by_invoice_item.items():
+        invoice_item = db.get(InvoiceItem, invoice_item_id)
+        if invoice_item is None or invoice_item.quantity is None:
+            continue
+        already = _confirmed_invoiced_quantity(
+            db, invoice_item_id, excluding_link_id=link.id
+        )
+        invoiced = float(invoice_item.quantity)
+        if requested + already > invoiced + 1e-6:
+            raise ValidationError(
+                f"This link cannot be confirmed: it reconciles {requested:g} against "
+                f"\"{invoice_item.description}\", which was invoiced for {invoiced:g}"
+                + (f" with {already:g} already reconciled" if already else "")
+                + ". Correct the allocation before confirming it."
+            )
+
+
 def confirm_link(db: Session, link_id: uuid.UUID, actor_id: uuid.UUID) -> InvoiceDeliveryLink:
     """Accept a proposal, or revive one that was rejected by mistake."""
     link = _get_link(db, link_id)
     if link.status == LINK_CONFIRMED:
         raise ConflictError("This invoice and delivery note are already linked.")
+    # The over-allocation guards in set_allocations only bite once a link is
+    # CONFIRMED, so allocations attached while it was a proposal have never
+    # been checked. This is the moment they become real.
+    assert_allocations_within_limits(db, link)
     _mark(db, link, LINK_CONFIRMED, actor_id)
     db.commit(); db.refresh(link)
     return link
@@ -687,7 +782,21 @@ _UNIT_ALIASES: dict[str, str] = {
     "no.": "each", "pc": "each", "pcs": "each", "piece": "each", "pieces": "each",
     "kg": "kg", "kgs": "kg", "kilogram": "kg", "kilograms": "kg",
     "t": "tonne", "ton": "tonne", "tons": "tonne", "tonne": "tonne", "tonnes": "tonne",
-    "mt": "tonne",
+    # "mt" is deliberately absent, and this is not an oversight.
+    #
+    # South African builders' merchants print "MT" for *metres* on timber — this
+    # client's own quotations carry "340.8 MT" of roof batten and "19.2 MT" of
+    # webs — while bulk, aggregate and shipping documents use "MT" for metric
+    # tonnes. Both conventions appear in the same client's paperwork, and the
+    # token alone cannot tell them apart.
+    #
+    # Mapping it to "tonne" (as this table did until the real documents were
+    # read) converts a 340.8 metre batten order into 340 800 kg: a thousandfold
+    # error on a structural material, arrived at silently and with a number
+    # plausible enough to be believed. Leaving it uncanonicalised means it has no
+    # entry in _UNIT_FACTORS and therefore never converts, while two "MT"
+    # quantities still compare to each other as the same unit — which is the only
+    # comparison that is safe without knowing which supplier printed it.
     "g": "g", "gram": "g", "grams": "g",
     "l": "litre", "lt": "litre", "ltr": "litre", "litre": "litre", "litres": "litre",
     "liter": "litre", "liters": "litre",
@@ -739,6 +848,11 @@ def convert_quantity(
     two units are not the same dimension. An incomparable pair returns None
     rather than a number — a converted figure nobody can justify is worse
     than no figure, because it will be believed.
+
+    None is also returned when the conversion is valid but the result does
+    not survive three decimal places, which used to yield 0.000. On a
+    delivery line that reads as "nothing arrived", a different claim from
+    "this cannot be shown at this scale".
     """
     if quantity is None:
         return None, "no quantity"
@@ -754,7 +868,22 @@ def convert_quantity(
     src = _UNIT_FACTORS.get(source)
     dst = _UNIT_FACTORS.get(target)
     if src and dst and src[0] == dst[0]:
-        value = (Decimal(str(quantity)) * src[1] / dst[1]).quantize(Decimal("0.001"))
+        exact = Decimal(str(quantity)) * src[1] / dst[1]
+        # ROUND_HALF_UP, not Decimal's half-even default. A quantity that
+        # rounds to an even digit instead of up is a cent of value on the
+        # line that prices it.
+        value = exact.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if value == 0 and exact != 0:
+            # The conversion is real but the result does not survive three
+            # decimal places -- 1 g expressed in tonnes is 0.000001. Returning
+            # 0.000 reads as "nothing arrived", which on a delivery line is a
+            # different claim from "this unit pair cannot be shown at this
+            # scale". No material in this system hits it; a figure that means
+            # the wrong thing still should not be returned.
+            return None, (
+                f"{quantity} {source} is {exact} {target}, which is too small to "
+                f"express at this scale"
+            )
         return float(value), f"converted {source} to {target}"
     return None, f"{source} and {target} are not comparable"
 
@@ -1402,7 +1531,10 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
                 "item_id": str(item_id) if item_id else None,
                 "invoiced_quantity": 0.0, "delivered_quantity": 0.0,
                 "reconciled_quantity": 0.0, "returned_quantity": 0.0,
-                "invoiced_value": 0.0, "delivered_lines": 0, "invoiced_lines": 0,
+                # Decimal, not float: this is money, and the figure is
+                # compared against a supplier's own statement.
+                "invoiced_value": Decimal("0"), "delivered_lines": 0,
+                "invoiced_lines": 0,
                 "suppliers": set(),
             }
         return buckets[full]
@@ -1422,7 +1554,10 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
             item.description, item.unit, item.item_id,
         )
         quantity = float(item.quantity) if item.quantity is not None else 0.0
-        value = float(item.line_total_excl_vat) if item.line_total_excl_vat is not None else 0.0
+        value = (
+            Decimal(str(item.line_total_excl_vat))
+            if item.line_total_excl_vat is not None else Decimal("0")
+        )
         if invoice.document_kind == "CREDIT_NOTE":
             # A credit note line is material going back. It reduces what was
             # bought on both counts: the quantity owed to us and the value.
@@ -1467,7 +1602,9 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
             "delivered_quantity": delivered,
             "reconciled_quantity": reconciled,
             "returned_quantity": round(row["returned_quantity"], 3),
-            "invoiced_value": round(row["invoiced_value"], 2),
+            "invoiced_value": float(
+                row["invoiced_value"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ),
             # What we have paid for and not received.
             "outstanding_delivery_quantity": round(max(0.0, invoiced - delivered), 3),
             # What we have received and not been billed for. A real exposure:
@@ -1481,10 +1618,18 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
             # negative is material held that has not been billed yet. Zero
             # when there is nothing to price it from — never a guess, because
             # a variance figure with no price behind it would be believed.
-            "financial_variance": round(
-                (row["invoiced_value"] / invoiced * (invoiced - delivered))
-                if invoiced > 0 and row["invoiced_value"] else 0.0, 2,
-            ),
+            # Decimal throughout, including the quantities used to pro-rate
+            # it: mixing a Decimal value with a float quantity raises, and
+            # dividing in float reintroduces the drift the Decimal
+            # accumulator above exists to remove. The quantities are exact
+            # three-decimal figures, so Decimal(str(...)) loses nothing.
+            "financial_variance": float(
+                (
+                    row["invoiced_value"]
+                    / Decimal(str(invoiced))
+                    * (Decimal(str(invoiced)) - Decimal(str(delivered)))
+                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ) if invoiced > 0 and row["invoiced_value"] else 0.0,
             "supplier_names": sorted(
                 supplier_names.get(s) or s for s in row["suppliers"]
             ),

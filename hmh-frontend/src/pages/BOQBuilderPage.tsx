@@ -6,7 +6,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import {
   ArrowLeft, Plus, Trash2, ChevronDown, ChevronRight,
-  Save, Copy, Check, Pencil, X, BookTemplate, AlertTriangle,
+  Save, Check, Pencil, X, BookTemplate, AlertTriangle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -97,15 +97,15 @@ function fmt(n: number | null | undefined) {
 
 function getQty(item: BOQItem): number | null {
   const v = item.planned_quantity
-    ?? (item as Record<string, unknown>).quantity
-    ?? (item as Record<string, unknown>).qty;
+    ?? (item as unknown as Record<string, unknown>).quantity
+    ?? (item as unknown as Record<string, unknown>).qty;
   return v != null ? Number(v) : null;
 }
 
 function getRate(item: BOQItem): number | null {
   const v = item.planned_rate
-    ?? (item as Record<string, unknown>).rate
-    ?? (item as Record<string, unknown>).unit_rate;
+    ?? (item as unknown as Record<string, unknown>).rate
+    ?? (item as unknown as Record<string, unknown>).unit_rate;
   return v != null ? Number(v) : null;
 }
 
@@ -407,12 +407,14 @@ interface SectionBlockProps {
   projectId: string;
   suppliers: Supplier[];
   onRefresh: () => void;
-  onDeleteSection: (id: string) => Promise<void>;
+  // Opens the confirmation dialog; the delete itself happens in
+  // handleConfirmDelete. Nothing to await here.
+  onDeleteSection: (id: string) => void;
   globalEdit?: boolean;
   onDirty?: (id: string, patch: Partial<BOQItem> | null) => void;
 }
 
-function SectionBlock({ section, items, sectionTotal, headerId, projectId, suppliers, onRefresh, onDeleteSection, globalEdit, onDirty }: SectionBlockProps) {
+function SectionBlock({ section, items, sectionTotal, headerId, suppliers, onRefresh, onDeleteSection, globalEdit, onDirty }: SectionBlockProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [editingName, setEditingName] = useState(false);
   const [name, setName] = useState(section.section_name);
@@ -468,7 +470,7 @@ function SectionBlock({ section, items, sectionTotal, headerId, projectId, suppl
           <span className="font-semibold text-sm flex-1">{section.section_name}</span>
         )}
         <span className="text-sm font-medium ml-auto">{fmt(sectionTotal)}</span>
-        <badge className="text-xs text-muted-foreground ml-2">{items.length} item{items.length !== 1 ? "s" : ""}</badge>
+        <Badge variant="outline" className="text-xs text-muted-foreground ml-2">{items.length} item{items.length !== 1 ? "s" : ""}</Badge>
         <button
           onClick={() => onDeleteSection(section.id)}
           className="p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive ml-1"

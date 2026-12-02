@@ -102,7 +102,28 @@ def create_payment(
     project_id: uuid.UUID,
     data: PaymentCreate,
     captured_by_id: uuid.UUID,
+    commit: bool = True,
 ) -> Payment:
+    """
+    Record a payment.
+
+    `commit` lets a caller own the transaction boundary.
+
+    Left True this behaves exactly as it always has. Passed False the row is
+    flushed but not committed, and the fire-and-forget notification below is
+    skipped -- it ends in a commit of its own, which would commit the caller's
+    whole transaction early and quietly defeat the point of asking.
+
+    The receipt posting path needs this. A cash receipt creates a purchase and
+    its settlement together, and the two were separate transactions: by the
+    time a payment failure was visible the invoice was already durable, so the
+    code compensated by deleting it again. Compensation handles an exception,
+    but it cannot handle the process dying between the two commits -- nothing
+    is left running to compensate, and what remains is an unpaid payable for
+    money that has already left the till, which the next person to see it pays
+    a second time. One transaction is rolled back by the database itself when
+    the connection drops.
+    """
     project = db.get(Project, project_id)
     if not project:
         raise NotFoundError(f"Project {project_id} not found.")
@@ -155,11 +176,16 @@ def create_payment(
         },
     )
 
-    db.commit()
-    db.refresh(payment)
+    if commit:
+        db.commit()
+        db.refresh(payment)
+    else:
+        db.flush()
 
-    # Phase 3Q.3: WhatsApp operational alerts — fire-and-forget after commit
-    if data.invoice_id:
+    # Phase 3Q.3: WhatsApp operational alerts — fire-and-forget after commit.
+    # Skipped when the caller owns the transaction: each branch ends in a
+    # commit, which would commit the caller's work early.
+    if data.invoice_id and commit:
         try:
             from app.models.invoice import Invoice
             from app.models.supplier import Supplier

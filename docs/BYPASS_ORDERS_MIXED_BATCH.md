@@ -45,7 +45,7 @@ That chain was in the batch three times over:
 |---|---|---|
 | PO-101 to Lakeside Merchant | Lakeside Builders Merchant pro-forma QTE880114 | R4 120.50 |
 | PO-122 to Maswell Blocks | Maswell pro-forma QTE7410 | R14 300.00 |
-| PO-117 to Quarryside | Quarryside **tax invoice** 85956 | R577.32 |
+| PO-117 to Quarryside | Quarryside **tax invoice** 40156 | R577.32 |
 
 One purchase each. One liability each — and only when the tax invoice comes.
 

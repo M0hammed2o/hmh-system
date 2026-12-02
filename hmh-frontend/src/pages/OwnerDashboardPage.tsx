@@ -75,7 +75,6 @@ function StatusBadge({ status }: { status: string }) {
 
 export default function OwnerDashboardPage() {
   const [operations,   setOperations]   = useState<ProjectOperation[]>([]);
-  const [stats,        setStats]        = useState<DashboardStats | null>(null);
   const [selectedId,   setSelectedId]   = useState<string>("");
   const [siteCount,    setSiteCount]    = useState<number | null>(null);
   const [projectStatus, setProjectStatus] = useState<string>("ACTIVE");
@@ -96,7 +95,6 @@ export default function OwnerDashboardPage() {
       const statsVal: DashboardStats | null = st.status === "fulfilled" ? st.value : null;
 
       setOperations(opList);
-      setStats(statsVal);
 
       if (opList.length > 0 && !selectedId) {
         setSelectedId(opList[0].project_id);

@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { useParams, Link, useNavigate } from "react-router-dom";
 import {
   ArrowLeft, AlertTriangle, Package, ChevronDown, ChevronUp,
-  Pencil, PlusCircle, BookTemplate,
+  Pencil, BookTemplate,
 } from "lucide-react";
 import { boqApi, type LotBOQSummary, type LotBOQSummaryItem, type ItemType } from "@/api/boq";
 import { Skeleton } from "@/components/ui/skeleton";

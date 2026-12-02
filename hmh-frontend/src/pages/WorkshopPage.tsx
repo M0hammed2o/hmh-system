@@ -16,7 +16,7 @@ import { MechanicPaymentsTab } from "@/components/workshop/MechanicPaymentsTab";
 import {
   Wrench, ClipboardList, Package, Building2, CheckCircle2, Ban,
   ChevronRight, Plus, RefreshCw, Trash2, X, Pencil, TrendingDown,
-  TrendingUp, AlertTriangle, Clock, Send, Car, History, Mail, Banknote,
+  TrendingUp, AlertTriangle, Clock, Send, History, Mail, Banknote,
 } from "lucide-react";
 import {
   workshopApi,
@@ -32,6 +32,7 @@ import {
   type WorkshopItemCreate,
   type WorkshopItemUpdate,
   type WorkshopCategoryCreate,
+  type WorkshopPurchaseOrder,
 } from "@/api/workshop";
 import { suppliersApi, type Supplier } from "@/api/suppliers";
 import { vehiclesApi, type Vehicle } from "@/api/vehicles";
@@ -1797,7 +1798,6 @@ function PartsTab() {
 
   const displayed = activeOnly ? items.filter(i => i.is_active) : items;
 
-  const totalValue = displayed.reduce((s, i) => s + i.quantity_on_hand, 0);
   const lowStock   = displayed.filter(i => i.reorder_level != null && i.quantity_on_hand <= i.reorder_level);
 
   return (

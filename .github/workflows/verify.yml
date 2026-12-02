@@ -1,0 +1,120 @@
+# Verification gate for pull requests.
+#
+# This repository had no CI at all, which is how 118 frontend type errors
+# accumulated unseen: the `typecheck` script pointed at a tsconfig whose
+# `files: []` meant `tsc --noEmit` resolved no inputs and exited 0. One of
+# those errors was a screen that rendered nothing. The gate below runs the
+# checks that would have caught it.
+#
+# Deliberately *not* the whole backend suite: it takes close to two hours
+# against PostgreSQL and belongs in a nightly job, not on every push. What
+# runs here is the part that guards the money and the schema -- migrations
+# up and down on a throwaway database, then the procurement, financial,
+# access-control and concurrency suites.
+name: verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  # So the gate can be run on demand against any branch. GitHub builds
+  # its workflow list from the default branch, and this repository has
+  # never had a workflow there, so until this merges there is nothing
+  # for Actions to offer. This makes it available the moment there is.
+  workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    name: frontend types and build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hmh-frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: hmh-frontend/package-lock.json
+      - run: npm ci
+      # The real check. `tsc --noEmit` on the root config verifies nothing;
+      # the script names both projects explicitly instead.
+      - run: npm run typecheck
+      # The statement parser's regression suite. This project had no test
+      # runner at all, which is how a parser that read a document number into
+      # a monetary amount -- R5 750 reported as R401 million -- reached a
+      # browser.
+      - run: npm run test:unit
+      - run: npm run build
+
+  backend:
+    name: migrations and financial suites
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: hmh-backend
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          # Credentials for a container that exists for the length of
+          # this job and listens only on the runner's loopback. They
+          # unlock nothing, which is why they are in the file rather
+          # than in a secret: a secret here would imply there is
+          # something to protect, and a reviewer should not have to
+          # wonder.
+          POSTGRES_USER: hmh
+          POSTGRES_PASSWORD: ci
+          POSTGRES_DB: hmh_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PYTHONIOENCODING: utf-8
+      DATABASE_URL: postgresql+psycopg2://hmh:ci@localhost:5432/hmh_test
+      TEST_DATABASE_URL: postgresql+psycopg2://hmh:ci@localhost:5432/hmh_test
+      SECRET_KEY: ci-only-not-a-real-secret
+      APP_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: hmh-backend/requirements.txt
+      - run: pip install -r requirements.txt
+      # Tesseract is the OCR fallback the extraction pipeline uses when no
+      # AI vision provider is configured. Without it the OCR tests can only
+      # assert that the code reports the capability as missing.
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
+      - name: migrations up, down and up again
+        run: |
+          alembic upgrade head
+          alembic current
+          alembic downgrade 0085
+          alembic upgrade head
+          alembic current
+      - name: financial, access and concurrency suites
+        run: |
+          pytest -q \
+            tests/test_migration_head_pin.py \
+            tests/test_company_access_admin.py \
+            tests/test_user_project_enforcement.py \
+            tests/test_receipt_atomicity.py \
+            tests/test_primary_workflow.py \
+            tests/test_company_access.py \
+            tests/test_invoice_po_links.py \
+            tests/test_concurrency_allocation.py \
+            tests/test_boq_financial_and_receipts.py \
+            tests/test_financial_integrity_fixes.py \
+            tests/test_credit_notes.py \
+            tests/test_real_document_shapes.py \
+            tests/test_document_extraction.py

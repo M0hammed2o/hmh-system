@@ -87,7 +87,6 @@ const fmtCurrency = (n: unknown) => n != null ? `R${Number(n).toLocaleString("en
 function summarize(ev: AuditEvent): string {
   const v = ev.after_value ?? {};
   const mod = ev.entity_type;
-  const act = ev.action;
 
   // BOQ
   if (mod === "boq_header") {
@@ -396,7 +395,7 @@ export default function AuditPage() {
 
               {/* Cards for this group */}
               <div className="bg-card border border-border rounded-xl px-4 py-3 space-y-3">
-                {groupEvents.map((ev, i) => (
+                {groupEvents.map((ev) => (
                   <div key={ev.id}>
                     {/* Mobile: date shown inline */}
                     {groupLabel !== "Today" && groupLabel !== "Yesterday" && (

@@ -11,8 +11,20 @@
 
 import { expect, test } from "../support/local-only.mjs";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const SHOTS = "docs/testing/screenshots/vehicle-cost-delete";
+/**
+ * Screenshots go outside the repository.
+ *
+ * This spec used to write into `docs/testing/screenshots`, which is a tracked
+ * directory -- so a browser run left modified and untracked PNGs of real-looking
+ * financial data in the working tree, and a careless `git add -A` would commit
+ * them to a public repository. The standing instruction on this project is that
+ * private screenshots are never committed, and the other audit specs already
+ * take the destination from the environment with a temp-directory default.
+ */
+const SHOTS = process.env.VEHICLE_AUDIT_SHOTS ?? join(tmpdir(), "hmh-vehicle-cost-audit");
 const EMAIL = process.env.AUDIT_EMAIL;
 const PASSWORD = process.env.AUDIT_PASSWORD;
 

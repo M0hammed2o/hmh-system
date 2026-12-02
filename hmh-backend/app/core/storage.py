@@ -150,16 +150,48 @@ def save_upload(content: bytes, relative_path: str, private: bool = False) -> st
     return _save_to_disk(content, relative_path)
 
 
+def local_path_for(stored_path: str) -> Optional[str]:
+    """
+    Where a locally stored object actually sits on disk, or None.
+
+    `_save_to_disk` returns a web path -- "/uploads/<relative>" -- while the
+    bytes go to `UPLOAD_DIR/<relative>`. Those are not the same string, and
+    anything that treats the stored path as a filesystem path finds nothing:
+    "/uploads/..." has a leading slash, so `os.path.isabs` says yes and no
+    UPLOAD_DIR join is ever attempted.
+
+    That cost the extraction pipeline every document on any deployment without
+    Supabase. Processing fell through to fetching a signed URL, which only
+    exists for "supabase://" paths, so every document failed with a message
+    about signed URLs on a file that was sitting on the same disk.
+
+    The traversal check is the same one the delete path has always had: a
+    stored path is data, and "/uploads/../../etc/passwd" must not resolve
+    outside UPLOAD_DIR.
+    """
+    if not stored_path or not stored_path.startswith("/uploads/"):
+        return None
+    relative = stored_path[len("/uploads/"):].replace("/", os.sep)
+    root = os.path.realpath(settings.UPLOAD_DIR)
+    target = os.path.realpath(os.path.join(root, relative))
+    try:
+        if os.path.commonpath([root, target]) != root:
+            logger.error("Refusing a stored path outside UPLOAD_DIR: %s", stored_path)
+            return None
+    except ValueError:
+        # Different drives on Windows: not under UPLOAD_DIR by definition.
+        logger.error("Stored path is not under UPLOAD_DIR: %s", stored_path)
+        return None
+    return target
+
+
 def delete_upload(stored_path: str) -> bool:
     """Best-effort compensating delete for a previously staged upload."""
     if not stored_path:
         return True
     if stored_path.startswith("/uploads/"):
-        relative = stored_path[len("/uploads/"):].replace("/", os.sep)
-        root = os.path.realpath(settings.UPLOAD_DIR)
-        target = os.path.realpath(os.path.join(root, relative))
-        if os.path.commonpath([root, target]) != root:
-            logger.error("Refusing to delete upload outside UPLOAD_DIR: %s", stored_path)
+        target = local_path_for(stored_path)
+        if target is None:
             return False
         try:
             if os.path.exists(target):

@@ -4,7 +4,7 @@ import math
 import uuid
 from typing import Optional
 
-from sqlalchemy import func
+from sqlalchemy import false as sa_false, func
 from sqlalchemy.orm import Session
 
 from app.core.exceptions import ConflictError, NotFoundError
@@ -50,6 +50,7 @@ def list_projects(
     status: Optional[ProjectStatus] = None,
     user_id: Optional[uuid.UUID] = None,
     user_role: Optional[UserRole] = None,
+    company_ids: Optional[set] = None,
 ) -> tuple[list[Project], int]:
     limit = min(limit, _MAX_PAGE_SIZE)
     offset = (page - 1) * limit
@@ -57,6 +58,19 @@ def list_projects(
     q = db.query(Project)
     if status is not None:
         q = q.filter(Project.status == status)
+
+    # Restrict to the companies this account may reach.
+    #
+    # `None` means unrestricted; an empty set means the account is scoped to
+    # listed companies and has none, which must return nothing rather than
+    # everything. Filtering here rather than after the fetch matters: the count
+    # and the page shape are returned to the caller, so checking each row
+    # afterwards would still disclose how many projects exist elsewhere.
+    #
+    # Projects with no company recorded are excluded for scoped accounts, which
+    # matches user_reaches_company — an unestablished owner is not an open door.
+    if company_ids is not None:
+        q = q.filter(Project.company_id.in_(company_ids)) if company_ids else q.filter(sa_false())
 
     # Restrict non-admin roles to their explicitly assigned projects
     if user_id and user_role and user_role not in _UNRESTRICTED_ROLES:

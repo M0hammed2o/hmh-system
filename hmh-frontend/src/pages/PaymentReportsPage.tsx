@@ -13,7 +13,6 @@ import { projectsApi, type Project } from "@/api/projects";
 import { suppliersApi, type Supplier } from "@/api/suppliers";
 import { paymentsApi, type PaymentReport } from "@/api/payments";
 import { formatCurrency } from "@/lib/format";
-import { cn } from "@/lib/utils";
 import client from "@/api/client";
 
 export default function PaymentReportsPage() {

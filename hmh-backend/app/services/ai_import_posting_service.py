@@ -1193,10 +1193,13 @@ def post_receipt(
     payment rows by payment_service._recalculate_invoice_status, exactly as
     it is for every other payment.
     """
+    from decimal import Decimal
+
     from app.models.enums import PaymentType
     from app.schemas.invoice import InvoiceCreate
     from app.schemas.payment import PaymentCreate
     from app.services import invoice_service, payment_service
+    from app.services import receipt_evidence_service as evidence
 
     project_id = _require(document.project_id, "The project for this receipt is not set.")
     supplier_id = _require(
@@ -1210,6 +1213,27 @@ def post_receipt(
             "payment can be recorded."
         )
 
+    # ── Safeguard 1: does this document actually evidence a payment? ─────────
+    #
+    # Being classified as a receipt is a guess about the layout, not an
+    # observation that money moved. A document that merely *asks* for payment —
+    # a pro-forma, a quotation — or that carries nothing but a PAID stamp stays
+    # pending review. The failure this prevents is silent: nobody notices a
+    # supplier wrongly marked settled until they chase the debt.
+    # `.value`, not `str()`: document_type is an enum, and str() on it yields
+    # "AIImportDocumentType.RECEIPT" rather than "RECEIPT", which would quietly
+    # suppress the receipt confidence signal rather than failing visibly.
+    _doc_type = getattr(document, "document_type", None)
+    assessment = evidence.assess_payment_evidence(
+        payload, document_type=getattr(_doc_type, "value", _doc_type) or ""
+    )
+    if not assessment.establishes_payment:
+        raise PostingRefused(
+            "This document does not establish that a payment was made, so no payment "
+            f"was recorded: {assessment.reason}. Capture the purchase from a supplier "
+            "invoice, or attach a bank record or supplier receipt as payment evidence."
+        )
+
     # A till slip often has no number of its own. A deterministic fallback is
     # used rather than a random one, so a second upload of the same receipt
     # collides with the first and is refused as a duplicate instead of
@@ -1219,6 +1243,48 @@ def post_receipt(
         str(number).strip() if number
         else f"RECEIPT-{document.checksum_sha256[:12].upper()}"
     )
+    issue_date = _as_date(payload.value("issue_date"))
+    total_dec = Decimal(str(total))
+
+    # ── Safeguard 2: is this payment already recorded? ───────────────────────
+    existing_payment, payment_basis = evidence.find_existing_payment(
+        db,
+        supplier_id=supplier_id,
+        amount=total_dec,
+        reference=reference,
+        payment_date=issue_date,
+    )
+    if existing_payment is not None:
+        raise PostingRefused(
+            f"This payment appears to be recorded already — {payment_basis}. Capturing "
+            f"it again would pay the supplier twice in the records. Open payment "
+            f"{getattr(existing_payment, 'payment_reference', existing_payment.id)} to "
+            f"confirm, or reject this document."
+        )
+
+    # ── Safeguard 3: is the purchase already invoiced? ───────────────────────
+    #
+    # A counter sale is often also invoiced at month end. Creating a second
+    # liability for it is the double-count this catches: the receipt settles the
+    # invoice already on file instead of creating a new one.
+    existing_invoice, invoice_basis = evidence.find_matching_invoice(
+        db,
+        project_id=project_id,
+        supplier_id=supplier_id,
+        reference=reference,
+        total=total_dec,
+        issue_date=issue_date,
+    )
+    if existing_invoice is not None:
+        return _settle_existing_invoice(
+            db, document, payload, actor,
+            invoice=existing_invoice,
+            reference=reference,
+            total=total_dec,
+            issue_date=issue_date,
+            assessment=assessment,
+            basis=invoice_basis,
+        )
 
     data = InvoiceCreate(
         invoice_number=reference,
@@ -1245,7 +1311,12 @@ def post_receipt(
     _rows_before = _written_row_count(db, "invoice", project_id)
     posting = _claim(db, document, "invoice", actor.id, snapshot)
     try:
-        invoice = invoice_service.create_invoice(db, project_id, data, actor.id)
+        # commit=False: the purchase and its settlement are one transaction.
+        # See Safeguard 4 below for why that matters more here than anywhere
+        # else in this module.
+        invoice = invoice_service.create_invoice(
+            db, project_id, data, actor.id, commit=False
+        )
     except ConflictError as exc:
         _release(
             db, posting.id, str(exc), entity_type=posting.entity_type,
@@ -1268,30 +1339,55 @@ def post_receipt(
         )
         raise
 
-    _attach_source(db, document, AttachmentEntity.INVOICE, invoice.id)
-
-    # The settlement. If this fails the purchase stands on its own and the
-    # posting is reported as incomplete, which is the honest outcome: the
-    # liability is real either way, and a missing payment is visible as an
-    # unpaid invoice rather than hidden by a rollback.
-    payment = payment_service.create_payment(
-        db, project_id,
-        PaymentCreate(
-            payment_type=PaymentType.SUPPLIER,
-            amount_paid=total,
-            invoice_id=invoice.id,
-            supplier_id=supplier_id,
-            payment_reference=f"{reference}-RCPT",
-            payment_date=_as_date(payload.value("issue_date")),
-            payment_method="CASH",
-            notes=(
-                "Paid at the till. Captured from the receipt itself, which is the "
-                "record of the money moving -- not from a PAID stamp on an invoice, "
-                "which is only a supplier's claim."
+    # ── Safeguard 4: the purchase and its settlement are one unit ───────────
+    #
+    # This is now one database transaction, which is what it should always
+    # have been. It could not be before: both `create_invoice` and
+    # `create_payment` ended with db.commit(), so by the time a payment
+    # failure was visible the invoice was already durable, and a savepoint
+    # around the pair rolled back nothing while making the error message a
+    # lie. Both now take `commit=False`, and this function commits once.
+    #
+    # It matters more for a receipt than for any other document here. The
+    # money has already left the till, so a purchase recorded without its
+    # payment is an unpaid payable for a settled purchase, and the next person
+    # to see it pays it a second time.
+    #
+    # The compensation path below is kept as a fallback rather than deleted.
+    # One transaction handles the two failures that matter -- an exception,
+    # and the process dying, which the database rolls back when the connection
+    # drops -- but `create_invoice` calls into alerting and supplier
+    # resolution, and if anything down there ever commits, the invoice becomes
+    # durable again and wants undoing. The fallback checks whether the row
+    # actually survived rather than assuming either way.
+    #
+    # `_attach_source` stays after the payment, so the compensating delete has
+    # only the invoice row to undo if it is ever needed.
+    try:
+        payment = payment_service.create_payment(
+            db, project_id,
+            PaymentCreate(
+                payment_type=PaymentType.SUPPLIER,
+                amount_paid=total,
+                invoice_id=invoice.id,
+                supplier_id=supplier_id,
+                payment_reference=f"{reference}-RCPT",
+                payment_date=issue_date,
+                payment_method=assessment.method or "CASH",
+                notes=(
+                    "Paid at the till. Captured from the receipt itself, which is "
+                    "the record of the money moving -- not from a PAID stamp on an "
+                    "invoice, which is only a supplier's claim.\n"
+                    f"Evidence: {assessment.reason}"
+                ),
             ),
-        ),
-        actor.id,
-    )
+            actor.id,
+            commit=False,
+        )
+    except Exception as exc:                        # noqa: BLE001 - rolled back, then reported
+        _undo_receipt_invoice(db, invoice, posting, project_id, _rows_before, exc)
+
+    _attach_source(db, document, AttachmentEntity.INVOICE, invoice.id)
 
     audit_service.write_event(
         db, AuditAction.CREATE, "ai_import_receipt", actor.id, invoice.id,
@@ -1308,6 +1404,210 @@ def post_receipt(
         ),
     )
     return _complete(db, posting, invoice.id, reference)
+
+
+def _undo_receipt_invoice(
+    db: Session,
+    invoice,
+    posting: AIImportPosting,
+    project_id: uuid.UUID,
+    rows_before: int,
+    exc: Exception,
+) -> None:
+    """
+    Undo the invoice a receipt created, after its payment failed. Always raises.
+
+    Rollback first, then check. Since the receipt path became one transaction
+    -- `create_invoice` and `create_payment` both take `commit=False` and
+    `_complete` commits once -- the rollback is normally the whole of the
+    undo: the invoice was never durable, the query below finds nothing, and
+    there is nothing to delete.
+
+    The delete stays because it costs one query and covers the case the
+    transaction cannot. `create_invoice` calls into supplier resolution and
+    alerting, and if anything down there ever commits, the invoice becomes
+    durable again and wants removing. Checking whether the row actually
+    survived is cheaper than reasoning about whether it could have.
+
+    If the compensating delete itself fails, that is said plainly with the
+    invoice number in it. A half-written financial state that nobody is told
+    about is worse than one that is reported, and the number is what somebody
+    needs to find it.
+    """
+    invoice_number = getattr(invoice, "invoice_number", "?")
+    invoice_id = getattr(invoice, "id", None)
+    logger.exception(
+        "ai_import receipt payment failed for invoice=%s; undoing the purchase so no "
+        "unpaid liability is left for money that has already gone",
+        invoice_id,
+    )
+
+    undone = False
+    try:
+        db.rollback()                 # discard anything the failed call left pending
+        fresh = db.query(Invoice).filter(Invoice.id == invoice_id).first()
+        if fresh is not None:
+            db.delete(fresh)
+            db.commit()
+        undone = True
+    except Exception:                 # noqa: BLE001 - reported below, never swallowed
+        db.rollback()
+        logger.exception(
+            "ai_import could not undo invoice=%s after a failed receipt payment",
+            invoice_id,
+        )
+
+    if undone:
+        try:
+            _release(
+                db, posting.id, str(exc),
+                entity_type=posting.entity_type,
+                project_id=project_id,
+                count_before=rows_before,
+            )
+        except Exception:             # noqa: BLE001 - the claim is secondary to the money
+            logger.exception("ai_import could not release the claim for posting=%s", posting.id)
+        raise PostingRefused(
+            "The payment could not be recorded, so the purchase was removed again — a "
+            "receipt means the money has already gone, and leaving the purchase without "
+            "its payment would show it as still owing. Nothing was kept; retry the "
+            f"import once the cause is fixed. Reason: {exc}"
+        ) from exc
+
+    raise PostingRefused(
+        f"The payment could not be recorded AND the purchase created for it could not "
+        f"be removed again. Invoice {invoice_number} now exists with no payment against "
+        f"it, for money that has already left the account. Check it by hand before "
+        f"anyone pays it a second time. Reason: {exc}"
+    ) from exc
+
+
+def _settle_existing_invoice(
+    db: Session,
+    document: AIImportDocument,
+    payload: DocumentExtractionPayload,
+    actor: User,
+    *,
+    invoice,
+    reference: str,
+    total,
+    issue_date,
+    assessment,
+    basis: str,
+) -> AIImportPosting:
+    """
+    Record the payment against an invoice already on file, creating no liability.
+
+    A counter sale is frequently also invoiced at month end. When the receipt
+    matches an invoice we already hold, the only thing missing is the payment —
+    creating a second invoice for the same purchase is the double-count the
+    brief is explicit about.
+
+    Three cases, all of which occur:
+
+    * the receipt settles the whole outstanding balance — an ordinary payment;
+    * it settles **part** of it — recorded as a partial payment, which leaves
+      the invoice legitimately unpaid for the remainder;
+    * it exceeds the outstanding balance — the surplus is a **refund or an
+      overpayment**, never silently absorbed. It is refused with the figures,
+      because quietly recording it would make the supplier's balance negative
+      with no record of why.
+    """
+    from decimal import Decimal
+
+    from app.models.enums import PaymentType
+    from app.schemas.payment import PaymentCreate
+    from app.services import payment_service
+    from app.services import receipt_evidence_service as evidence
+
+    project_id = invoice.project_id
+    outstanding = evidence.outstanding_on_invoice(db, invoice)
+
+    if outstanding <= Decimal("0"):
+        raise PostingRefused(
+            f"Invoice {invoice.invoice_number} is already settled in full, so this "
+            f"receipt would pay it twice. It was matched because {basis}. If this is "
+            f"a separate purchase, correct the receipt's document number and retry."
+        )
+
+    if total > outstanding + evidence.AMOUNT_TOLERANCE:
+        raise PostingRefused(
+            f"This receipt is for {total} but only {outstanding} is outstanding on "
+            f"invoice {invoice.invoice_number} (matched because {basis}). Recording it "
+            f"would overpay the invoice and leave the supplier's balance negative with "
+            f"no record of why. If the difference is a refund or a credit, capture the "
+            f"supplier's credit note; if it is a separate purchase, correct the "
+            f"receipt's document number."
+        )
+
+    partial = total < outstanding - evidence.AMOUNT_TOLERANCE
+
+    snapshot = {
+        "type": "receipt_settlement",
+        "reference": reference,
+        "total_amount": float(total),
+        "invoice_id": str(invoice.id),
+        "partial": partial,
+    }
+    _settle_rows_before = _written_row_count(db, "payment", project_id)
+    posting = _claim(db, document, "payment", actor.id, snapshot)
+
+    partial_note = (
+        f"Partial payment: {total} of {outstanding} outstanding." if partial else ""
+    )
+    try:
+        payment = payment_service.create_payment(
+            db, project_id,
+            PaymentCreate(
+                payment_type=PaymentType.SUPPLIER,
+                amount_paid=float(total),
+                invoice_id=invoice.id,
+                supplier_id=invoice.supplier_id,
+                payment_reference=f"{reference}-RCPT",
+                payment_date=issue_date,
+                payment_method=assessment.method or "CASH",
+                notes="\n".join(
+                    part for part in (
+                        f"Settlement captured from a receipt against an invoice "
+                        f"already on file ({basis}). No second liability was created.",
+                        partial_note,
+                        f"Evidence: {assessment.reason}",
+                    ) if part
+                ),
+            ),
+            actor.id,
+        )
+    except Exception as exc:                        # noqa: BLE001
+        _release(
+            db, posting.id, str(exc),
+            entity_type=posting.entity_type,
+            project_id=project_id,
+            count_before=_settle_rows_before,
+        )
+        raise PostingRefused(
+            f"The payment against invoice {invoice.invoice_number} could not be "
+            f"recorded: {exc}"
+        ) from exc
+
+    _attach_source(db, document, AttachmentEntity.INVOICE, invoice.id)
+
+    audit_service.write_event(
+        db, AuditAction.CREATE, "ai_import_receipt_settlement", actor.id, invoice.id,
+        after_value={
+            "reference": reference,
+            "amount_paid": float(total),
+            "outstanding_before": float(outstanding),
+            "partial": partial,
+            "payment_id": str(payment.id),
+            "source_document": str(document.id),
+            "match_basis": basis,
+        },
+        notes=(
+            "A receipt was matched to an invoice already on file and recorded as a "
+            "payment against it. No duplicate liability was created."
+        ),
+    )
+    return _complete(db, posting, payment.id, reference)
 
 
 # ── Phase 9: supplier credit note ─────────────────────────────────────────────

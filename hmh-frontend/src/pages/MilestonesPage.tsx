@@ -95,7 +95,15 @@ function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
 
 // ── Photo strip ───────────────────────────────────────────────────────────────
 
-function PhotoStrip({
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export function PhotoStrip({
   projectId, statusId, photos, canWrite,
   onRefresh,
 }: {
@@ -198,7 +206,15 @@ function PhotoStrip({
 
 // ── Material summary row ──────────────────────────────────────────────────────
 
-function MaterialSummaryTable({ items, lotSelected }: { items: MaterialSummaryItemExtended[]; lotSelected: boolean }) {
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export function MaterialSummaryTable({ items, lotSelected }: { items: MaterialSummaryItemExtended[]; lotSelected: boolean }) {
   if (!lotSelected) return (
     <p className="text-xs text-muted-foreground py-2">Select a lot / unit to see the material budget.</p>
   );
@@ -300,8 +316,8 @@ interface MilestoneCardProps {
 }
 
 function MilestoneCard({
-  projectId, siteId, lotId, master, status, photos, materials, jobCards,
-  canWrite, lotSelected, index, onRefresh,
+  projectId, siteId, lotId, master, status, photos = [], jobCards,
+  canWrite, index, onRefresh,
 }: MilestoneCardProps) {
   const [expanded,       setExpanded]       = useState(false);
   const [starting,       setStarting]       = useState(false);

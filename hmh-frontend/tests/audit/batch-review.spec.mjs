@@ -19,8 +19,20 @@
 
 import { expect, test } from "../support/local-only.mjs";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const SHOTS = "docs/testing/screenshots/batch-review";
+/**
+ * Screenshots go outside the repository.
+ *
+ * This spec used to write into `docs/testing/screenshots`, which is a tracked
+ * directory -- so a browser run left modified and untracked PNGs of real-looking
+ * financial data in the working tree, and a careless `git add -A` would commit
+ * them to a public repository. The standing instruction on this project is that
+ * private screenshots are never committed, and the other audit specs already
+ * take the destination from the environment with a temp-directory default.
+ */
+const SHOTS = process.env.BATCH_AUDIT_SHOTS ?? join(tmpdir(), "hmh-batch-review-audit");
 const EMAIL = process.env.AUDIT_EMAIL;
 const PASSWORD = process.env.AUDIT_PASSWORD;
 
@@ -106,7 +118,7 @@ test("a pro-forma is not shown heading for Accounts Payable", async ({ page }) =
 test("a tax invoice is shown creating an unpaid liability", async ({ page }) => {
   await openBatchReview(page);
 
-  const row = rowFor(page, "invoice-aggregate-85956.pdf");
+  const row = rowFor(page, "invoice-aggregate-40156.pdf");
   await expect(row).toContainText("Accounts Payable");
   await expect(row).toContainText(/UNPAID/);
   await row.screenshot({ path: `${SHOTS}/03-tax-invoice-row.png` });
@@ -141,7 +153,7 @@ test("the project selector is populated", async ({ page }) => {
    */
   await openBatchReview(page);
 
-  const project = rowFor(page, "invoice-aggregate-85956.pdf")
+  const project = rowFor(page, "invoice-aggregate-40156.pdf")
     .getByRole("combobox", { name: /project/i });
   const options = await project.locator("option").allTextContents();
 

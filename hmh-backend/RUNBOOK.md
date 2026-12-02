@@ -36,11 +36,82 @@ Open: http://localhost:5173
 
 ## Login Accounts
 
-| Role | Email | Password |
-|------|-------|----------|
-| Owner | admin@hmhgroup.com | Mohammed@1 |
-| Office | office@hmhgroup.com | Office@1234 |
-| Site | site@hmhgroup.com | Site@1234 |
+| Role | Email |
+|------|-------|
+| Owner | admin@hmhgroup.com |
+| Office | office@hmhgroup.com |
+| Site | site@hmhgroup.com |
+
+Passwords are not listed here, and the seed scripts no longer carry them.
+Choose them when you seed:
+
+```cmd
+set HMH_SEED_OWNER_PASSWORD=...
+set HMH_SEED_OFFICE_PASSWORD=...
+set HMH_SEED_SITE_PASSWORD=...
+python scripts/seed_owner.py
+python scripts/seed_hmh_connected_demo.py
+```
+
+Leave any of them unset and that account gets a generated password, written
+to the file named by `HMH_SEED_CREDENTIAL_FILE` (default `.seed-credentials`
+in the working directory) and flagged so the account must change it at first
+sign-in. The scripts print the path, never the password. Delete that file
+once you have read it.
+
+The browser audit specs read `AUDIT_EMAIL` and `AUDIT_PASSWORD` from the
+environment, so set those to whatever you seeded.
+
+### Rotating the owner password
+
+`seed_owner.py` no longer resets an existing account's password. To change
+one deliberately:
+
+```cmd
+set HMH_SEED_OWNER_PASSWORD=...
+python scripts/seed_owner.py --reset-password
+```
+
+Against a non-local database the script refuses unless the password is
+supplied that way, because resetting a live administrator's credentials is
+not something a seed script should do on its own.
+
+### Rotating the production owner password
+
+Read this first: the password these scripts used to carry is **in this
+repository's published history** and cannot be taken out of it without
+rewriting shared history. Separately, `main.py` runs `seed_owner.py` on
+startup whenever `RUN_STARTUP_SEED=true`, and the old script *reset* the
+account every time it ran — and its own comment says the flag was meant to be
+"enabled only long enough to seed production once". So it is reasonable to
+assume the published value is, or has been, the live owner password.
+
+Deciding whether to rotate is the account owner's call, not a deployment
+step, which is why nothing here does it. When you decide to:
+
+1. **Check the flag first.** In the Render dashboard, confirm
+   `RUN_STARTUP_SEED` is unset or `false` on `hmh-backend`. If it is `true`,
+   turn it off before anything else: otherwise the next deploy would have
+   reset the password again. (The current code also declines when `APP_ENV` is
+   production, but the running deployment may predate that.)
+2. **Change it through the application**, signed in as the owner, using the
+   normal password-change screen. That writes one `password_hash` and leaves
+   the audit trail the application writes for any credential change.
+3. **Do not use a seed script against production.** It would work with
+   `HMH_SEED_OWNER_PASSWORD` set, and it is still the wrong tool: a seeder
+   also normalises role, active flag and lockout fields, so it can quietly
+   undo a deliberate account state.
+4. **Then check the deploy logs.** The old script printed the password to
+   stdout, so any deploy that ran it put the value in Render's log. Those logs
+   are the second place the old password lives; rotating without clearing or
+   expiring them leaves it readable.
+5. **Tell anyone who signs in with it.** There is one owner account and the
+   browser audit suite authenticates as it — the suite takes its credential
+   from `AUDIT_PASSWORD`, so that environment variable needs the new value
+   too.
+
+Affected environment: production only. Development and test databases are
+disposable and are reseeded with a generated password.
 
 ---
 

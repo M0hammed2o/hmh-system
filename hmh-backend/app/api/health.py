@@ -10,6 +10,8 @@ GET /health/db — DB readiness check, for manual/monitoring use. Uses the
     that's expected and is why Render's restart trigger must not depend on it.
 """
 
+import os
+
 from fastapi import APIRouter, Depends
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -18,6 +20,41 @@ from app.db.session import get_db
 from app.core.config import settings
 
 router = APIRouter(tags=["health"])
+
+
+def _build() -> dict:
+    """
+    Which build is actually serving, and which schema it expects.
+
+    `version` was a hardcoded "1.0.0", which made the deployed commit
+    unknowable from outside. Establishing it on 2026-12-02 took probing
+    /openapi.json for the presence of individual routes -- and that probe
+    found the production backend running pre-0083 code while the production
+    frontend was at the PR #11 merge, so every invoice line item call on
+    the live site was returning 404. A deploy that cannot report its own
+    commit makes a skew like that invisible.
+
+    Both platform variables are injected by the host, not by us: Render
+    sets RENDER_GIT_COMMIT, Vercel sets VERCEL_GIT_COMMIT_SHA. `expects`
+    is the Alembic revision this code was written against; it is the
+    revision the release command upgrades to, not a reading of the
+    database -- /health must not touch the DB.
+    """
+    commit = (
+        os.environ.get("RENDER_GIT_COMMIT")
+        or os.environ.get("VERCEL_GIT_COMMIT_SHA")
+        or os.environ.get("GIT_COMMIT")
+        or "unknown"
+    )
+    return {
+        "commit": commit[:12],
+        "expects_migration": EXPECTED_MIGRATION_HEAD,
+    }
+
+
+# Bump with every migration. Checked by tests/test_migration_head_pin.py so
+# it cannot drift from alembic/versions/ unnoticed.
+EXPECTED_MIGRATION_HEAD = "0088"
 
 
 @router.get("/health")
@@ -38,6 +75,7 @@ async def health_check() -> dict:
             "status": "ok",
             "env": settings.APP_ENV,
             "version": "1.0.0",
+            **_build(),
         },
     }
 
@@ -56,6 +94,16 @@ def health_check_db(db: Session = Depends(get_db)) -> dict:
     except Exception as exc:
         db_status = f"error: {exc}"
 
+    # Unlike /health, this one may read the schema: it already holds a
+    # session. Reporting the *applied* head beside the expected one is what
+    # turns a version skew into something a monitor can alert on.
+    applied = None
+    try:
+        row = db.execute(text("SELECT version_num FROM alembic_version")).first()
+        applied = row[0] if row else None
+    except Exception:
+        applied = "unreadable"
+
     return {
         "success": True,
         "data": {
@@ -63,5 +111,8 @@ def health_check_db(db: Session = Depends(get_db)) -> dict:
             "db": db_status,
             "env": settings.APP_ENV,
             "version": "1.0.0",
+            **_build(),
+            "applied_migration": applied,
+            "migration_in_sync": applied == EXPECTED_MIGRATION_HEAD,
         },
     }

@@ -4,7 +4,7 @@
  * Data from: GET /site-dashboard/{site_id}/lots/{lot_id}/material-summary
  */
 import { useEffect, useState, useCallback } from "react";
-import { AlertTriangle, CheckCircle2, Package, RefreshCw } from "lucide-react";
+import { AlertTriangle, Package, RefreshCw } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import client from "@/api/client";

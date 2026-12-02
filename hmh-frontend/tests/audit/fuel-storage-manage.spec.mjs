@@ -120,6 +120,52 @@ test("the fuel type is locked once fuel has moved through the tank", async ({ pa
   await expect(page.getByText(/its fuel type is fixed/)).toBeVisible();
 });
 
+test("the cards do not overflow on a phone", async ({ page }) => {
+  /**
+   * The cards gained two controls inside a 3-up grid, and a tank name is as
+   * long as somebody typed it.
+   */
+  await page.setViewportSize({ width: 360, height: 640 });
+  await openStock(page);
+  await page.screenshot({ path: `${SHOTS}/08-phone-cards.png`, fullPage: true });
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+  expect(overflow).toBeLessThanOrEqual(1);
+});
+
+// Ordered above the cases that remove tanks, deliberately. With workers: 1
+// Playwright runs a file in source order, and this case only reads -- but it
+// needs a tank to exist to reach the delivery forms. Run after the write-off
+// and delete cases it timed out looking for a screen whose data the spec had
+// just removed, which reads exactly like a product defect and is not one.
+test("both delivery forms ask for a price, and only one calls it an override",
+  async ({ page }) => {
+    /**
+     * The procurement path falls back to the purchase-order line rate when the
+     * field is blank; the legacy path has no such fallback. Saying "overrides"
+     * on both would be wrong in one place and saying it on neither would hide
+     * that a PO rate is being replaced.
+     */
+    await page.goto("/fuel-management/deliveries");
+    await page.waitForLoadState("networkidle");
+    await page.getByLabel(/^Project$/).selectOption({ label: PROJECT });
+
+    await page.getByRole("button", { name: /Record legacy delivery/ }).click();
+    const legacy = page.getByLabel(/^Price per litre \(R\)$/);
+    await expect(legacy).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByLabel(/overrides the purchase-order rate/)).toHaveCount(0);
+    await page.screenshot({ path: `${SHOTS}/06-legacy-delivery-price.png`, fullPage: true });
+
+    const confirm = page.getByRole("button", { name: /^Confirm into stock$/ }).first();
+    if (await confirm.count()) {
+      await confirm.click();
+      await expect(page.getByLabel(/overrides the purchase-order rate/))
+        .toBeVisible({ timeout: 20_000 });
+      await page.screenshot({ path: `${SHOTS}/07-procurement-delivery-price.png`, fullPage: true });
+    }
+  });
+
 test("the confirmation distinguishes deleting from deactivating", async ({ page }) => {
   /**
    * Which of the two happens is decided by history the user cannot see, so it
@@ -182,44 +228,3 @@ test("a tank holding stock is written off and deactivated, with the litres named
       .toHaveCount(0);
     await page.screenshot({ path: `${SHOTS}/05-written-off.png`, fullPage: true });
   });
-
-test("both delivery forms ask for a price, and only one calls it an override",
-  async ({ page }) => {
-    /**
-     * The procurement path falls back to the purchase-order line rate when the
-     * field is blank; the legacy path has no such fallback. Saying "overrides"
-     * on both would be wrong in one place and saying it on neither would hide
-     * that a PO rate is being replaced.
-     */
-    await page.goto("/fuel-management/deliveries");
-    await page.waitForLoadState("networkidle");
-    await page.getByLabel(/^Project$/).selectOption({ label: PROJECT });
-
-    await page.getByRole("button", { name: /Record legacy delivery/ }).click();
-    const legacy = page.getByLabel(/^Price per litre \(R\)$/);
-    await expect(legacy).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByLabel(/overrides the purchase-order rate/)).toHaveCount(0);
-    await page.screenshot({ path: `${SHOTS}/06-legacy-delivery-price.png`, fullPage: true });
-
-    const confirm = page.getByRole("button", { name: /^Confirm into stock$/ }).first();
-    if (await confirm.count()) {
-      await confirm.click();
-      await expect(page.getByLabel(/overrides the purchase-order rate/))
-        .toBeVisible({ timeout: 20_000 });
-      await page.screenshot({ path: `${SHOTS}/07-procurement-delivery-price.png`, fullPage: true });
-    }
-  });
-
-test("the cards do not overflow on a phone", async ({ page }) => {
-  /**
-   * The cards gained two controls inside a 3-up grid, and a tank name is as
-   * long as somebody typed it.
-   */
-  await page.setViewportSize({ width: 360, height: 640 });
-  await openStock(page);
-  await page.screenshot({ path: `${SHOTS}/08-phone-cards.png`, fullPage: true });
-
-  const overflow = await page.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  expect(overflow).toBeLessThanOrEqual(1);
-});

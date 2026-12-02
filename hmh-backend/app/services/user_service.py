@@ -19,6 +19,28 @@ _SITE_ROLES = {UserRole.SITE_MANAGER, UserRole.SITE_MANAGER_VIEW, UserRole.SITE_
 
 
 def create_user(db: Session, data: UserCreate, created_by_id: uuid.UUID) -> tuple[User, str]:
+    """
+    Create an account, with its company boundary set deliberately.
+
+    The company scope is the part worth reading. `users.company_scope`
+    defaults to ALL_COMPANIES at the column level, and has to: migration 0086
+    introduced the boundary across a table where no account had one, and
+    defaulting those to the restrictive value would have locked out every
+    existing login the moment it ran -- including the group management this
+    system is for.
+
+    That is a transitional default for accounts which predate the boundary. It
+    is the wrong default for accounts created after it, and leaving it in
+    place meant every new site clerk was silently granted every company in the
+    group. So this sets the scope explicitly, defaulting to
+    LISTED_COMPANIES, and widening it to ALL_COMPANIES only when asked and
+    only by an actor who already has it.
+    """
+    from app.models.access import (
+        SCOPE_ALL_COMPANIES, SCOPE_LISTED_COMPANIES, UserCompanyAccess,
+    )
+    from app.models.project import Project
+
     if db.query(User).filter(User.email == data.email).first():
         raise ConflictError(f"A user with email '{data.email}' already exists.")
 
@@ -27,6 +49,49 @@ def create_user(db: Session, data: UserCreate, created_by_id: uuid.UUID) -> tupl
             f"Role '{data.role.value}' requires at least one project assignment. "
             "Provide project_ids when creating this user."
         )
+
+    requested_scope = getattr(data, "company_scope", SCOPE_LISTED_COMPANIES)
+
+    # No privilege escalation. An administrator confined to two subsidiaries
+    # must not be able to mint an account that reaches the whole group --
+    # which would be a way around their own boundary in one step.
+    if requested_scope == SCOPE_ALL_COMPANIES:
+        actor = db.get(User, created_by_id)
+        if actor is not None and not actor.reaches_all_companies:
+            raise ValidationError(
+                "Group-wide company access cannot be granted by an account that "
+                "does not have it. Name the companies this user may work in "
+                "instead, or ask an administrator with group-wide access."
+            )
+
+    company_ids = list(dict.fromkeys(getattr(data, "company_ids", []) or []))
+    derived_from_projects = False
+    if requested_scope == SCOPE_LISTED_COMPANIES and not company_ids and data.project_ids:
+        # The same evidence migration 0086 used: the companies that own the
+        # projects this person is being given. Saves the caller stating twice
+        # what the project assignment already says.
+        company_ids = [
+            row[0] for row in db.query(Project.company_id)
+            .filter(Project.id.in_(data.project_ids), Project.company_id.isnot(None))
+            .distinct().all()
+        ]
+        derived_from_projects = True
+
+    # No companies could be established, and none were named. The account is
+    # still created, confined, and reported as unresolved -- which is exactly
+    # what migration 0086 does for the existing accounts whose companies its
+    # evidence could not settle, and scripts/company_access_review.py already
+    # lists.
+    #
+    # Refusing instead was the first version of this, and it was wrong twice
+    # over: it broke every existing caller of POST /users, including the users
+    # screen, which sends no company at all; and it turned a decision an
+    # administrator can make in a moment into a blocked workflow. Creating the
+    # account unrestricted was wrong the other way -- a new site clerk granted
+    # every company in the group, silently.
+    #
+    # Confined and visible is the only option that is neither.
+    unresolved = requested_scope == SCOPE_LISTED_COMPANIES and not company_ids
 
     temp_pwd = generate_temp_password()
     user = User(
@@ -38,6 +103,7 @@ def create_user(db: Session, data: UserCreate, created_by_id: uuid.UUID) -> tupl
         is_active=True,
         must_reset_password=True,
         created_by=created_by_id,
+        company_scope=requested_scope,
     )
     db.add(user)
     db.flush()
@@ -51,6 +117,12 @@ def create_user(db: Session, data: UserCreate, created_by_id: uuid.UUID) -> tupl
             can_approve=False,
         ))
 
+    # Kept even when the scope is ALL_COMPANIES, so narrowing it later
+    # restores these grants rather than silently granting nothing -- the same
+    # reason app/models/access.py keeps them on a widening.
+    for company_id in company_ids:
+        db.add(UserCompanyAccess(user_id=user.id, company_id=company_id))
+
     audit_service.write_event(
         db, AuditAction.CREATE, "User",
         actor_id=created_by_id, entity_id=user.id,
@@ -58,7 +130,21 @@ def create_user(db: Session, data: UserCreate, created_by_id: uuid.UUID) -> tupl
             "email": user.email,
             "role": user.role.value,
             "project_ids": [str(p) for p in data.project_ids],
+            "company_scope": requested_scope,
+            "company_ids": [str(c) for c in company_ids],
+            "companies_derived_from_projects": derived_from_projects,
+            "company_scope_unresolved": unresolved,
         },
+        notes=(
+            "Company scope set at creation. A new account is confined to named "
+            "companies unless group-wide access was asked for explicitly."
+            + (
+                " No company could be established for this account, so it is "
+                "confined to none and will appear in "
+                "scripts/company_access_review.py until one is assigned."
+                if unresolved else ""
+            )
+        ),
     )
     db.commit()
     db.refresh(user)

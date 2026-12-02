@@ -34,6 +34,27 @@ def _ocr_provider() -> str:
     return (settings.OCR_PROVIDER or "local").lower()
 
 
+def _cloud_ocr_enabled() -> bool:
+    """Whether an outbound OCR provider may be called."""
+    return _ocr_provider() == "google_vision"
+
+
+def _local_ocr_allowed() -> bool:
+    """
+    Whether tesseract may be used.
+
+    ``OCR_PROVIDER=disabled`` means "make no outbound OCR calls" -- which is
+    why render.test.yaml sets it, under a comment saying outbound
+    integrations stay off. It used to return early before the local engine
+    was reached, so on the TEST deployment, the very instance meant for
+    measuring extraction accuracy, a scanned PDF could not be read at all.
+    Local OCR is a subprocess on the same host and sends nothing anywhere,
+    so "disabled" no longer disables it. ``OCR_PROVIDER=none`` turns OCR off
+    altogether for the cases that really want that.
+    """
+    return _ocr_provider() != "none"
+
+
 def _resolve_credentials_path(raw: str) -> str:
     """
     Resolve GOOGLE_APPLICATION_CREDENTIALS to an absolute path.
@@ -98,12 +119,59 @@ def _prepare_credentials() -> None:
         os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = abs_path
 
 
+def extract_text_via_google_vision_bytes(content: bytes, media_type: str = "image/png") -> str:
+    """
+    Run DOCUMENT_TEXT_DETECTION over one page **image**.
+
+    Separate from the path-based helper because the distinction matters:
+    ``document_text_detection`` accepts an image, and handing it PDF bytes
+    produces "Bad image data" rather than a credentials or quota error. The
+    PDF branch above rasterises first and calls this per page.
+
+    Returns "" on any failure and never raises — a cloud OCR problem must
+    degrade to the local engine, not fail the ingest.
+    """
+    if not content:
+        return ""
+    if not media_type.startswith("image/"):
+        logger.warning(
+            "google vision was handed %s; it reads images only. Rasterise the "
+            "page first.", media_type,
+        )
+        return ""
+    try:
+        from google.cloud import vision  # type: ignore
+
+        _prepare_credentials()
+        if not os.environ.get("GOOGLE_APPLICATION_CREDENTIALS"):
+            logger.warning(
+                "Google Vision credentials not available — set "
+                "GOOGLE_CREDENTIALS_JSON (Render) or "
+                "GOOGLE_APPLICATION_CREDENTIALS (local)."
+            )
+            return ""
+
+        client_v = vision.ImageAnnotatorClient()
+        response = client_v.document_text_detection(image=vision.Image(content=content))
+        if response.error.message:
+            logger.warning("Vision API error: %s", response.error.message)
+            return ""
+        return response.full_text_annotation.text or ""
+    except ImportError:
+        logger.debug("google-cloud-vision not installed — falling back to local OCR")
+        return ""
+    except Exception as exc:                            # noqa: BLE001 - degrade
+        logger.warning("Google Vision extraction failed: %s", exc)
+        return ""
+
+
 def extract_text_via_google_vision(file_path: str) -> str:
     """
-    Extract text from an image or PDF using Google Cloud Vision DOCUMENT_TEXT_DETECTION.
-    Returns empty string on any error — never raises.
-    OCR_PROVIDER must be "google_vision" and GOOGLE_APPLICATION_CREDENTIALS must point
-    to a valid service-account JSON file (or inline JSON string).
+    Extract text from an image file using Google Cloud Vision.
+
+    Kept for the image branch and for existing callers. A PDF must go
+    through the rasterising path instead; see
+    ``extract_text_via_google_vision_bytes``.
     """
     try:
         from google.cloud import vision  # type: ignore
@@ -509,51 +577,88 @@ def extract_document_text(file_path: str) -> tuple[str, str]:
 
         # No text found — PDF is scanned (or empty); try OCR
         logger.info("pdf ocr_fallback=required file=%s", os.path.basename(file_path))
-        if _ocr_provider() == "disabled":
+        if not _local_ocr_allowed() and not _cloud_ocr_enabled():
             return ("", "OCR_NOT_AVAILABLE")
+
+        # Rasterise once, then offer the same page images to whichever engine
+        # is configured.
+        #
+        # Rendering goes through pdf_render_service rather than calling fitz
+        # inline, so the page is rotation-corrected before any engine sees
+        # it. The client's batch contains sideways scans whose PDF /Rotate
+        # attribute reads 0 — the rotation is in the pixels — and OCR on a
+        # sideways page returns confident nonsense rather than an obvious
+        # failure. One of the twenty is rotated 270 degrees and yields 1380
+        # characters once righted, against nothing before.
+        from app.services import pdf_render_service as _render
+
+        try:
+            with open(file_path, "rb") as fh:
+                pdf_bytes = fh.read()
+            rendered = _render.render_pdf(pdf_bytes)
+        except _render.RasterisationUnavailable as exc:
+            logger.warning("pdf rasterisation unavailable: %s", exc)
+            return ("", "RASTERISATION_NOT_AVAILABLE")
+        except Exception as exc:                        # noqa: BLE001 - degrade, do not fail ingest
+            logger.warning("pdf rasterisation failed: %s", exc)
+            return ("", "EXTRACTION_FAILED")
+
+        if not rendered.pages:
+            return ("", "EXTRACTION_FAILED")
+
         vision_attempted = False
-        if _ocr_provider() == "google_vision":
+        if _cloud_ocr_enabled():
             vision_attempted = True
-            text = extract_text_via_google_vision(file_path)
+            # Page images, not the PDF itself. document_text_detection takes
+            # an image; handed PDF bytes it answers "Bad image data" for
+            # every document, which is what it had been doing on all twenty
+            # of the client's scans — a wasted call per document and a log
+            # line that reads like a credentials problem.
+            chunks = [
+                extract_text_via_google_vision_bytes(page.image_bytes, page.media_type)
+                for page in rendered.pages
+            ]
+            text = "\n".join(c for c in chunks if c)
             if text.strip():
                 return (text, "OCR_EXTRACTED")
-            # Vision failed — fall through to local tesseract
-        try:
-            from PIL import Image   # type: ignore
-            import pytesseract      # type: ignore
-            try:
-                import fitz         # type: ignore
-                import io
-                doc    = fitz.open(file_path)
-                texts  = []
-                for page in doc:
-                    pix      = page.get_pixmap(dpi=200)
-                    img      = Image.open(io.BytesIO(pix.tobytes("png")))
-                    texts.append(pytesseract.image_to_string(img))
-                doc.close()
-                combined = "\n".join(texts)
-                logger.info("pdf ocr extracted chars=%d via fitz+tesseract", len(combined))
-                return (combined, "OCR_EXTRACTED") if combined.strip() else ("", "EXTRACTION_FAILED")
-            except ImportError:
-                logger.debug("pdf fitz not available for OCR rendering")
-        except ImportError:
-            logger.debug("pdf pytesseract/Pillow not installed — OCR unavailable")
+            # Vision found nothing — fall through to local tesseract.
+
+        if not _local_ocr_allowed():
             return ("", "OCR_FAILED" if vision_attempted else "OCR_NOT_AVAILABLE")
-        return ("", "OCR_REQUIRED")
+
+        combined, ocr_warnings = _render.ocr_pages(rendered.pages)
+        if combined.strip():
+            logger.info(
+                "pdf ocr extracted chars=%d over %d rendered page(s)",
+                len(combined), rendered.rendered,
+            )
+            return (combined, "OCR_EXTRACTED")
+
+        # The pages rendered but produced no text. Distinguish "no OCR engine" from
+        # "OCR ran and found nothing": the first is fixed by configuration, the
+        # second means the document needs a vision provider or manual capture, and
+        # telling the user the wrong one wastes their time.
+        if not _render.tesseract_available():
+            logger.info("pdf rendered=%d but no local OCR engine available", rendered.rendered)
+            return ("", "OCR_NOT_AVAILABLE")
+        for warning in ocr_warnings:
+            logger.warning("pdf ocr: %s", warning)
+        return ("", "OCR_FAILED" if vision_attempted else "EXTRACTION_FAILED")
 
     elif ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif"}:
         # Google Vision first (if configured)
-        if _ocr_provider() == "google_vision":
+        if _cloud_ocr_enabled():
             text = extract_text_via_google_vision(file_path)
             if text.strip():
                 return (text, "OCR_EXTRACTED")
             # Vision configured but returned empty — try local tesseract as fallback
-            text = extract_text_from_image(file_path)
-            if text.strip():
-                return (text, "OCR_EXTRACTED")
+            if _local_ocr_allowed():
+                text = extract_text_from_image(file_path)
+                if text.strip():
+                    return (text, "OCR_EXTRACTED")
             # Both Vision and local OCR returned nothing
             return ("", "OCR_FAILED")
-        elif _ocr_provider() == "disabled":
+        if not _local_ocr_allowed():
             return ("", "OCR_NOT_AVAILABLE")
 
         text = extract_text_from_image(file_path)
@@ -813,46 +918,61 @@ def _parse_delivery_items(text: str) -> list[dict]:
       2. _DELIVERY_ITEM_RE — fallback for no-unit / non-code delivery notes
     """
     text = _join_split_table_rows(text)
-    items: list[dict] = []
 
-    # 1. Code-aware pattern (handles code-prefixed joined rows and plain rows with unit)
+    # Both patterns contribute, and the richer one wins where they overlap.
+    #
+    # The second pattern used to run only when the first found nothing at all
+    # ("if items: return items"), which silently dropped every unitless row on
+    # any note that also had one row with a unit. On a delivery note reading
+    #
+    #     Roof Complete  5  Lot
+    #     Steel Bars  100          <- no unit
+    #     Cement Bags  30  bags
+    #
+    # the steel simply vanished. That is the shape of a handwritten note, where
+    # quantities are written without units as a matter of course, and losing a
+    # reinforcing-steel line is not a cosmetic problem.
+    #
+    # Matches are collected with their position so the rows come back in
+    # document order, and a region already claimed by the code-aware pattern is
+    # not offered to the fallback, which would otherwise capture the same row
+    # again with less detail.
+    found: list[tuple[int, dict]] = []
+    claimed: list[tuple[int, int]] = []
+
+    def _row(desc: str, qty_s: str, unit: Optional[str]) -> Optional[dict]:
+        qty = _parse_amount(qty_s)
+        if qty is None:
+            return None
+        if desc.strip().lower() in _DELIVERY_ITEM_BLOCKLIST:
+            return None
+        return {
+            "description": desc.strip(),
+            "unit":        (unit or "").strip() or None,
+            "quantity":    qty,
+            "unit_price":  None,
+            "line_total":  None,
+            "confidence":  0.5,
+        }
+
+    # 1. Code-aware pattern (code-prefixed joined rows, and plain rows with a unit)
     for m in _DELIVERY_ITEM_CODE_RE.finditer(text):
-        desc, qty_s, unit = m.group(1), m.group(2), m.group(3)
-        qty = _parse_amount(qty_s)
-        if qty is None:
-            continue
-        if desc.strip().lower() in _DELIVERY_ITEM_BLOCKLIST:
-            continue
-        items.append({
-            "description": desc.strip(),
-            "unit":        unit.strip() or None,
-            "quantity":    qty,
-            "unit_price":  None,
-            "line_total":  None,
-            "confidence":  0.5,
-        })
+        row = _row(m.group(1), m.group(2), m.group(3))
+        claimed.append((m.start(), m.end()))
+        if row is not None:
+            found.append((m.start(), row))
 
-    if items:
-        return items
-
-    # 2. Fallback: original pattern (non-code lines, optional unit)
+    # 2. Fallback for rows the first pattern could not read -- chiefly those
+    #    with no unit at all.
     for m in _DELIVERY_ITEM_RE.finditer(text):
-        desc, qty_s = m.group(1), m.group(2)
-        unit = (m.group(3) or "").strip() or None
-        qty = _parse_amount(qty_s)
-        if qty is None:
+        if any(start <= m.start() < end for start, end in claimed):
             continue
-        if desc.strip().lower() in _DELIVERY_ITEM_BLOCKLIST:
-            continue
-        items.append({
-            "description": desc.strip(),
-            "unit":        unit,
-            "quantity":    qty,
-            "unit_price":  None,
-            "line_total":  None,
-            "confidence":  0.5,
-        })
-    return items
+        row = _row(m.group(1), m.group(2), m.group(3))
+        if row is not None:
+            found.append((m.start(), row))
+
+    found.sort(key=lambda pair: pair[0])
+    return [row for _, row in found]
 
 
 def parse_invoice_text(text: str) -> dict:
@@ -1154,10 +1274,20 @@ def parse_payment_proof_text(text: str) -> dict:
 
 # ── Main entry point ──────────────────────────────────────────────────────────
 
-def extract_document_data(file_path: str, document_type: str = "OTHER") -> dict:
+def extract_document_data(
+    file_path: str,
+    document_type: str = "OTHER",
+    raw_text: Optional[str] = None,
+    status: Optional[str] = None,
+) -> dict:
     """
-    Full pipeline: extract text → parse fields → return structured result.
+    Full pipeline: extract text -> parse fields -> return structured result.
     Never raises. Always returns the output shape.
+
+    `raw_text` lets a caller that has already read the document pass the text
+    in. Without it this re-ran the whole extraction, so a scanned PDF was
+    rasterised and OCR'd twice per ingest -- about nine seconds of work
+    repeated for no new information.
     """
     result: dict = {
         "status":        "FAILED",
@@ -1194,7 +1324,10 @@ def extract_document_data(file_path: str, document_type: str = "OTHER") -> dict:
     }
 
     try:
-        raw_text, status = extract_document_text(file_path)
+        if raw_text is None:
+            raw_text, status = extract_document_text(file_path)
+        elif status is None:
+            status = "EXTRACTED" if raw_text.strip() else "FAILED"
         result["raw_text"] = raw_text
         result["status"]   = status
 

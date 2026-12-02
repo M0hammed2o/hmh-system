@@ -97,14 +97,29 @@ def patch(tok: str, path: str, body: dict) -> dict:
 def flow_a_auth():
     print(f"\n{BOLD}══ FLOW A: Authentication + Seed Verification ══{RESET}")
 
-    owner_tok = step("Login as Owner (admin@hmhgroup.com)",
-                     login_user, "admin@hmhgroup.com", "Mohammed@1")
+    # Credentials come from the environment, the same way the browser audit
+    # specs take AUDIT_EMAIL/AUDIT_PASSWORD. They used to be literals here,
+    # which made this file a second published copy of the seeded passwords.
+    accounts = [
+        ("Owner", "HMH_SEED_OWNER_EMAIL", "admin@hmhgroup.com",
+         "HMH_SEED_OWNER_PASSWORD"),
+        ("Office", "HMH_SEED_OFFICE_EMAIL", "office@hmhgroup.com",
+         "HMH_SEED_OFFICE_PASSWORD"),
+        ("Site", "HMH_SEED_SITE_EMAIL", "site@hmhgroup.com",
+         "HMH_SEED_SITE_PASSWORD"),
+    ]
+    missing = [pw_env for _, _, _, pw_env in accounts if not os.getenv(pw_env)]
+    if missing:
+        print(f"  {YELLOW}WARN{RESET}  Set {', '.join(missing)} to the passwords you")
+        print("        seeded with. This script no longer carries them.")
+        return None, None, None
 
-    office_tok = step("Login as Office (office@hmhgroup.com)",
-                      login_user, "office@hmhgroup.com", "Office@1234")
-
-    site_tok = step("Login as Site (site@hmhgroup.com)",
-                    login_user, "site@hmhgroup.com", "Site@1234")
+    tokens = []
+    for label, email_env, email_default, pw_env in accounts:
+        email = os.getenv(email_env, email_default)
+        tokens.append(step(f"Login as {label} ({email})",
+                           login_user, email, os.getenv(pw_env)))
+    owner_tok, office_tok, site_tok = tokens
 
     if not owner_tok:
         print(f"  {YELLOW}WARN{RESET}  Cannot continue without owner login. Run seed first.")

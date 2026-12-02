@@ -280,7 +280,13 @@ function TransferModal({
   // For global stock: list of all sites across all projects
   const [allSites,     setAllSites]     = useState<GlobalWarehouseSite[]>([]);
   // For project-scoped stock: sites within the item's project
-  const [projectSites, setProjectSites] = useState<{ id: string; name: string }[]>([]);
+  // `project_code` is optional because the project-scoped endpoint does not
+  // return it -- only the global site list carries one. Declaring it here
+  // keeps the field reachable on `visibleSites`, which is a union of the
+  // two and otherwise narrows to just { id, name }.
+  const [projectSites, setProjectSites] = useState<
+    { id: string; name: string; project_code?: string }[]
+  >([]);
 
   const [siteId,       setSiteId]       = useState("");
   const [quantity,     setQuantity]     = useState("");
@@ -821,7 +827,6 @@ export default function MainWarehousePage() {
 
   const [transferItem,     setTransferItem]     = useState<GlobalWarehouseStockItem | null>(null);
   const [editTool,         setEditTool]         = useState<GlobalWarehouseStockItem | null>(null);
-  const [deletingTool,     setDeletingTool]     = useState<GlobalWarehouseStockItem | null>(null);
   const [deleteError,      setDeleteError]      = useState("");
   const [showReceive,      setShowReceive]      = useState(false);
   const [showAdjust,       setShowAdjust]       = useState(false);
@@ -899,7 +904,6 @@ export default function MainWarehousePage() {
         });
       }
       await client.patch(`/items/${tool.item_id}`, { is_active: false });
-      setDeletingTool(null);
       await loadStock();
       await loadToolLocations();
     } catch (err: unknown) {

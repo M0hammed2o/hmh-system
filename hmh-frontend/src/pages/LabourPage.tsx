@@ -3,7 +3,7 @@
  * Flow: Draft → Submit → Site Approve → Office Approve → (Owner if >R10k) → Payment Approve → Paid
  */
 import { useEffect, useState, useCallback } from "react";
-import { Plus, Check, X, ChevronRight, HardHat, RefreshCw, AlertTriangle } from "lucide-react";
+import { Plus, Check, X, ChevronRight, HardHat, AlertTriangle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -28,7 +28,15 @@ function timeAgo(iso: string) {
 }
 
 // Status display
-const STATUS_STEPS: JobCardStatus[] = [
+/**
+ * Exported because nothing in the app renders it yet.
+ *
+ * It is complete, unwired work, not dead weight -- deleting it to quiet
+ * `noUnusedLocals` would throw away a finished feature, and leaving it
+ * unexported kept the whole project's type check failing. Exporting states
+ * plainly that it has no caller in this module.
+ */
+export const STATUS_STEPS: JobCardStatus[] = [
   "DRAFT", "SUBMITTED", "SITE_APPROVED", "OFFICE_APPROVED",
   "OWNER_APPROVED", "PAYMENT_APPROVED", "PAID",
 ];

@@ -9,7 +9,7 @@
  */
 
 import { useEffect, useState, useCallback } from "react";
-import { Truck, Zap, AlertTriangle, Camera, ChevronDown, ChevronRight, RefreshCw, X as XIcon } from "lucide-react";
+import { Truck, AlertTriangle, Camera, ChevronDown, ChevronRight, RefreshCw, X as XIcon } from "lucide-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { projectsApi, type Project } from "@/api/projects";

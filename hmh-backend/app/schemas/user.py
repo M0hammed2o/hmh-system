@@ -2,7 +2,7 @@
 
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, EmailStr, field_validator
 
@@ -50,6 +50,24 @@ class UserCreate(BaseModel):
     phone: Optional[str] = None
     role: UserRole
     project_ids: list[uuid.UUID] = []
+
+    # How wide this account's company boundary is.
+    #
+    # LISTED_COMPANIES by default, which is the opposite of the column
+    # default on `users`. That difference is deliberate and is the point:
+    # migration 0086 had to default *existing* accounts to ALL_COMPANIES or
+    # it would have locked out every account the moment it ran, including the
+    # group management this system exists for. A transitional default for
+    # accounts that predate a boundary is not a sensible default for accounts
+    # created after it. Left as it was, every new site clerk would have been
+    # granted every company in the group.
+    company_scope: Literal["ALL_COMPANIES", "LISTED_COMPANIES"] = "LISTED_COMPANIES"
+
+    # The companies this account may work in, when the scope is
+    # LISTED_COMPANIES. Left empty, they are derived from the companies that
+    # own `project_ids` -- the same evidence migration 0086 used -- so the
+    # ordinary case of "give this person these projects" needs nothing extra.
+    company_ids: list[uuid.UUID] = []
 
     @field_validator("full_name")
     @classmethod

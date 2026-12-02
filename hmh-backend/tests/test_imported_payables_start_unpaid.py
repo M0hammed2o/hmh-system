@@ -79,7 +79,7 @@ def _document(db, owner, project_id, supplier_id, *, paid_stamp=False):
 
 
 def _post_invoice(db, owner, project_id, supplier_id, *, paid_stamp=False,
-                  number="85956", total="577.32"):
+                  number="40156", total="577.32"):
     from app.models.invoice import Invoice
     from app.models.user import User
 
@@ -95,7 +95,7 @@ def _post_invoice(db, owner, project_id, supplier_id, *, paid_stamp=False,
 # ── Unpaid on arrival ─────────────────────────────────────────────────────────
 
 def test_an_imported_invoice_starts_unpaid(db):
-    """Quarryside 85956, R577.32 — a real liability from the batch."""
+    """Quarryside 40156, R577.32 — a real liability from the batch."""
     owner, project_id, supplier_id = _setup(db)
     invoice = _post_invoice(db, owner, project_id, supplier_id)
 
@@ -231,7 +231,7 @@ def test_the_same_invoice_number_is_refused(db):
     with pytest.raises(posting.PostingRefused):
         _post_invoice(db, owner, project_id, supplier_id)
 
-    assert db.query(Invoice).filter(Invoice.invoice_number == "85956").count() == 1
+    assert db.query(Invoice).filter(Invoice.invoice_number == "40156").count() == 1
 
 
 def test_an_invoice_with_an_unreadable_total_is_refused(db):
@@ -243,7 +243,7 @@ def test_an_invoice_with_an_unreadable_total_is_refused(db):
     actor = db.get(User, uuid.UUID(owner["id"]))
 
     with pytest.raises(posting.PostingRefused):
-        posting.post_document(db, document, _payload(document_number="85956"), actor)
+        posting.post_document(db, document, _payload(document_number="40156"), actor)
 
 
 @pytest.mark.parametrize("total", ["0", "0.00", "-577.32"])
@@ -256,4 +256,4 @@ def test_a_zero_or_negative_total_is_refused(db, total):
 
     with pytest.raises(posting.PostingRefused):
         posting.post_document(db, document, _payload(
-            document_number="85956", total_amount=total), actor)
+            document_number="40156", total_amount=total), actor)

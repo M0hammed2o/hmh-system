@@ -738,8 +738,6 @@ function ChainStep({
 
 function POChainCard({
   po,
-  supplierId,
-  onRefresh,
 }: {
   po: POChain;
   supplierId: string;

@@ -13,7 +13,41 @@ checked.
 
 ## 1. Findings that need your decision
 
-### 1.1 Office-level roles have no company boundary (pre-existing, system-wide)
+### 1.1 Office-level roles have no company boundary — **RESOLVED 2026-12-02**
+
+> **This finding has been fixed.** Migration **0086** adds
+> `users.company_scope` and the `user_company_access` table, and
+> `check_project_access` now applies a company boundary to *every* role,
+> including OWNER, before the project check. `accessible_company_ids` and
+> `accessible_project_ids` provide the query-level filter so a list endpoint
+> cannot leak a count. 25 tests in `tests/test_company_access.py` cover it,
+> driving the HTTP API with real tokens and guessed-but-valid UUIDs.
+>
+> **What is still a policy decision, not a defect.** The migration defaults
+> every existing account to `ALL_COMPANIES`, which reproduces today's
+> behaviour exactly. That is deliberate: defaulting to the restrictive value
+> with an empty grant table would have locked every existing account out of
+> every project the moment it ran. The back-fill then narrows each account
+> whose companies follow from its existing project assignments — verified on a
+> populated rehearsal: a single-company user was narrowed and granted that
+> company, a user working across two companies was narrowed and granted
+> **both**, a user holding a project with no company recorded was deliberately
+> **not** narrowed, and an office account with no project rows was likewise
+> left alone.
+>
+> Everyone still at `ALL_COMPANIES` is listed by
+> `GET /api/v1/company-access/review`, with the reason each one could not be
+> resolved. **Someone has to work through that list** — it cannot be inferred
+> from the data, and guessing is what the instruction "do not arbitrarily
+> assign users to companies" forbids. Until it is done, office-level accounts
+> still reach every company, exactly as they did before.
+>
+> Setting a project's `company_id` resolves everyone assigned to it at once,
+> so that is the cheapest place to start.
+
+The original finding, kept for the record:
+
+### 1.1a Office-level roles have no company boundary (pre-existing, system-wide)
 
 `check_project_access` in `app/dependencies.py` lets `OWNER`,
 `OFFICE_ADMIN`, `OFFICE_USER`, `PROCUREMENT_LEAD` and `READ_ONLY` through
@@ -70,6 +104,36 @@ If you would rather a receipt recorded only the purchase and left the
 payment to be captured by hand, that is a one-line change — remove the
 `payment_service.create_payment` call — and the cost is an unpaid payable
 for money already spent, which is what the type exists to prevent.
+
+#### Safeguards added 2026-12-02
+
+You approved this behaviour and asked for safeguards around it. Four were
+added, in `app/services/receipt_evidence_service.py` and `post_receipt`:
+
+1. **The document must actually evidence payment.** Being classified a receipt
+   is a guess about the layout, not an observation that money moved. A
+   document now has to carry the marks of a completed counter transaction — a
+   tender, a change amount, a payment method, a till or terminal reference —
+   before any payment is written. A pro-forma that merely *asks* for payment
+   is refused, and so is a bare PAID stamp. Both appear in the client's own
+   batch: three PAID stamps and not one receipt, and one of those stamps is on
+   HMH's own purchase order, which is self-certification.
+2. **Duplicate payments are refused.** The supplier, amount, reference and date
+   are checked against existing payments before one is written.
+3. **An existing invoice is settled, not duplicated.** A counter sale is often
+   also invoiced at month end. Where the receipt matches an invoice already on
+   file, the payment is recorded against it and **no second liability is
+   created**. Partial settlement is recorded as a partial payment; a receipt
+   larger than the outstanding balance is refused with both figures rather
+   than quietly driving the supplier's balance negative.
+4. **The purchase and its payment are now atomic.** This previously allowed the
+   payment to fail and left the invoice standing, reasoning that an unpaid
+   invoice is at least visible. That reasoning was wrong for a receipt
+   specifically: the money has already gone, so the half-written state is an
+   unpaid payable for a settled purchase — and the next person to see it pays
+   it again. Both writes are now inside a savepoint.
+
+Covered by 15 tests in `tests/test_boq_financial_and_receipts.py`.
 
 ---
 
@@ -244,6 +308,65 @@ a statement reconciliation.
 ---
 
 ## 4. Deployment and rollback
+
+### 4.1 Migrations in this release
+
+Head moves **0085 → 0087**. Two migrations, both additive to existing tables.
+
+| Migration | What it does | Rollback safety |
+|---|---|---|
+| **0086** company-scoped access | Adds `users.company_scope` (default `ALL_COMPANIES`) and the `user_company_access` table. Back-fills grants from existing project assignments and narrows only the accounts whose companies follow from them. | **Destructive on the way down.** The downgrade drops the table and the column, losing every grant and every narrowed scope. A re-upgrade re-runs the back-fill from project assignments, so any grant an administrator added by hand is gone. **Dump first** (see 4.3). |
+| **0087** invoice ↔ purchase order | Adds `invoice_purchase_order_links` and `invoice_po_allocations`. Back-fills a CONFIRMED link for every invoice that already has a `purchase_order_id`. | `invoices.purchase_order_id` is never touched, so single-PO invoices survive a rollback intact. **Second and later PO links, and all allocations, are lost** — there was nowhere to hold them before. Dump both tables first. |
+
+No column is dropped, no column changes type, and no existing row's data is
+rewritten by either of them.
+
+### 4.2 Pre-deployment checklist
+
+1. `pg_dump` the database. Non-negotiable: 0086's downgrade loses data.
+2. Confirm `PyMuPDF` and `Pillow` install in the target image. Both ship as
+   self-contained wheels and need no system libraries, so Render builds them
+   like any other dependency — but confirm rather than assume, because the
+   rasterisation path depends on it and its previous absence went unnoticed
+   for months precisely because the import failed silently.
+3. Keep `AI_IMPORT_AUTO_POST_ENABLED=false`. Nothing in this release changes
+   that, and every new document type posts only behind a review verdict.
+4. Decide whether to set `ANTHROPIC_API_KEY`. Without it, scanned documents
+   still cannot be read; with it, they can. Nothing else in this release
+   depends on it.
+
+### 4.3 Rollback
+
+**Application only** (no schema change): redeploy the previous image. Both new
+tables and the new column are ignored by the old code — `company_scope` has a
+server default and the link tables are simply never read. **This is the
+rollback to prefer**, and it loses nothing.
+
+**Schema rollback** (`alembic downgrade 0085`): loses data, as above. Restore
+from the dump taken in 4.2 rather than relying on the downgrade to be
+reversible. Specifically:
+
+```
+pg_dump -t user_company_access -t invoice_purchase_order_links \
+        -t invoice_po_allocations --data-only > pre_rollback_links.sql
+pg_dump -t users --data-only > pre_rollback_users.sql
+```
+
+A `downgrade` followed by a re-`upgrade` has been exercised on a populated
+rehearsal database and leaves every pre-existing table byte-identical by
+checksum — but it does **not** restore the grants, and describing it as a safe
+production round trip would be wrong.
+
+### 4.4 After deployment
+
+1. Call `GET /api/v1/company-access/review`. It lists every account that still
+   reaches all companies and why. Work through it; nothing enforces a company
+   boundary for those accounts until someone does.
+2. Set `company_id` on any project reporting as unresolved. One project fixes
+   every account assigned to it.
+3. Spot-check one consolidated invoice against `GET /api/v1/invoices/{id}/purchase-orders`
+   and one purchase order against `GET /api/v1/purchase-orders/{id}/invoiced-position`.
+
 
 ### Forward
 

@@ -123,13 +123,13 @@ def post(client, ctx, path, body=None, headers="owner"):
 
 def test_invoice_quoting_a_delivery_note_is_matched_to_it(client, db, ctx):
     """
-    The reported case: Killarney invoice 85956 naming delivery note 89533.
+    The reported case: Killarney invoice 40156 naming delivery note 40258.
 
     An explicit cross-reference is a fact read off the paper, not a
     resemblance, so it has to beat every other candidate outright.
     """
-    invoice = make_invoice(db, ctx, number="85956", notes="Ref delivery note 89533")
-    wanted = make_delivery(db, ctx, reference="89533", days_ago=2,
+    invoice = make_invoice(db, ctx, number="40156", notes="Ref delivery note 40258")
+    wanted = make_delivery(db, ctx, reference="40258", days_ago=2,
                            lines=[("32MPa concrete", 6)])
     decoy = make_delivery(db, ctx, reference="90001", days_ago=3,
                           lines=[("32MPa concrete", 6)])
@@ -143,7 +143,7 @@ def test_invoice_quoting_a_delivery_note_is_matched_to_it(client, db, ctx):
     assert top["method"] == "explicit_reference"
     assert top["confidence"] >= 0.6
     assert top["rationale"]["explicit_reference"] is True
-    assert any("89533" in s["detail"] for s in top["rationale"]["signals"])
+    assert any("40258" in s["detail"] for s in top["rationale"]["signals"])
     # The decoy may still be offered on timing alone, but never ahead.
     assert all(row["confidence"] <= top["confidence"] for row in rows)
     assert str(decoy.id) != top["delivery_id"]

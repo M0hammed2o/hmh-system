@@ -44,18 +44,64 @@ export function parseStatementLines(text: string): Array<{ reference: string; am
     if (/\b(total|balance|days|current|subtotal|vat|carried forward|opening|closing)\b/.test(lowered)) {
       continue;
     }
-    // The last number-looking token on the line is the amount; everything
-    // before it is the reference.
-    const match = line.match(/^(.*?)[\s,;\t]+(-?[\d][\d\s.,]*)$/);
-    if (!match) continue;
-    const reference = match[1].trim();
-    const figure = match[2].replace(/\s/g, "");
+    // Split the reference from the amount by walking in from the **right**.
+    //
+    // The obvious single regex gets this wrong, and did: with a lazy
+    // reference and an amount class that allows internal spaces (which it
+    // must, because a statement prints "5 750.00"), the line
+    //
+    //     Tax Invoice 40156 <tab> 5 750.00
+    //
+    // splits as reference "Tax Invoice" and amount "40156 5 750.00", which
+    // strips to 401 565 750.00 — a R5 750 line read as R401 million, and a
+    // reference with the document number missing, so it matches nothing.
+    //
+    // So the amount is built from the last whitespace-separated token and
+    // extended leftward only while the join is a real thousands group: the
+    // token to the left must be one to three digits, and the part already
+    // collected must begin with exactly three. "40156" is five digits, so it
+    // stops there and stays in the reference, where it belongs.
+    // A line made entirely of digits and separators carries no reference, so
+    // there is nothing to match it to. It must be skipped rather than split:
+    // splitting reads "5 750.00" -- one figure of R5 750 -- as a reference of
+    // "5" and an amount of R750. That understates the line by R5 000 *and*
+    // invents a reference matching no document, which the reconciliation then
+    // reports as a missing invoice that never existed.
+    //
+    // The walk below reserves at least one token for the reference, which is
+    // what makes the split happen. The guard belongs here instead, because the
+    // question is whether the line has a reference at all.
+    if (!/[A-Za-z]/.test(line)) continue;
+
+    const tokens = line.split(/[\s   ]+/);
+    let takenFrom = tokens.length - 1;
+    if (takenFrom < 1) continue;
+    const groups = [tokens[takenFrom]];
+    if (!/^-?\(?\d[\d.,]*\)?$/.test(groups[0])) continue;
+    // A further group may only be joined on when the group just collected is
+    // a full three digits. "750.00" can be preceded by a thousands group;
+    // "5750.00" cannot, so the token to its left is part of the reference.
+    const leading = (s: string) => s.replace(/^[-(]+/, "").match(/^\d+/)?.[0] ?? "";
+    let joinable = leading(groups[0]).length === 3;
+    while (takenFrom > 1 && joinable) {
+      const left = tokens[takenFrom - 1];
+      if (!/^-?\(?\d{1,3}$/.test(left)) break;
+      groups.unshift(left);
+      takenFrom -= 1;
+      joinable = leading(left).length === 3;
+    }
+    let figure = groups.join("");
+    const reference = tokens.slice(0, takenFrom).join(" ").replace(/[,;:\t]+$/, "").trim();
+    // "(1 234,56)" is a credit on a statement, not a reference.
+    const negated = /^\(.*\)$/.test(figure);
+    const bare = figure.replace(/[()]/g, "");
     // "4.512,30" (comma decimal) vs "4,512.30" (point decimal).
-    const normalised = /,\d{2}$/.test(figure)
-      ? figure.replace(/\./g, "").replace(",", ".")
-      : figure.replace(/,/g, "");
-    const amount = Number(normalised);
+    const normalised = /,\d{1,2}$/.test(bare)
+      ? bare.replace(/\./g, "").replace(",", ".")
+      : bare.replace(/,/g, "");
+    let amount = Number(normalised);
     if (!reference || !Number.isFinite(amount)) continue;
+    if (negated) amount = -amount;
     out.push({ reference, amount });
   }
   return out;
@@ -138,7 +184,7 @@ export default function StatementReconcileDialog({
           <label className="text-sm font-medium" htmlFor="st-lines">Statement lines</label>
           <textarea id="st-lines" value={text} rows={7} disabled={running}
             onChange={(e) => setText(e.target.value)}
-            placeholder={"Tax Invoice 85956\t4 512.30\nTax Invoice 86012\t1 208.00"}
+            placeholder={"Tax Invoice 40156\t4 512.30\nTax Invoice 40157\t1 208.00"}
             className="mt-1 w-full rounded-md border bg-background px-3 py-2 text-sm font-mono" />
           <p className="mt-1 text-xs text-muted-foreground">
             One document per line: the reference, then the amount. Headings, subtotals and
