@@ -81,7 +81,19 @@ class Settings(BaseSettings):
     ANTHROPIC_WORKSPACE_ID: str = ""
 
     # OCR provider: "local" (pytesseract), "google_vision", or "disabled"
+    # "local" (tesseract on this host), "google_vision" (outbound), or
+    # "none" to turn OCR off. "disabled" is accepted as a synonym for
+    # suppressing the *outbound* provider while local OCR keeps working --
+    # that is what render.test.yaml means by it.
     OCR_PROVIDER: str = "local"
+
+    # The buyer's own trading names, comma separated. Used to tell the buyer
+    # from the supplier when reading a scanned document: the issuer's name is
+    # in the masthead, except on paperwork the buyer itself issued, where the
+    # masthead is the buyer. Left empty, the registered companies are used.
+    # It lives here rather than in the parser so no client name is written
+    # into application code.
+    OWN_COMPANY_NAMES: str = ""
     # Google Cloud Vision credentials.
     # Option A (recommended for Render/cloud): paste the full service-account JSON here.
     # Option B: path to credentials JSON file (relative to hmh-backend/ or absolute).
