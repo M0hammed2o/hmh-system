@@ -153,7 +153,7 @@ def test_a_credit_against_a_paid_invoice_does_not_create_a_negative(db, ctx):
 def _analytics_outstanding(db, ctx):
     from app.services import procurement_analytics_service as analytics
 
-    return analytics.procurement_summary(
+    return analytics.get_dashboard_stats(
         db, project_id=uuid.UUID(ctx["project"]["id"])
     )["outstanding_payments"]
 
