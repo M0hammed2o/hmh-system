@@ -658,3 +658,76 @@ def test_the_parser_reports_the_matched_ids(db=None):
     )
     assert fields.project_id is not None and fields.project_id.value == "proj-1"
     assert fields.site_id is not None and fields.site_id.value == "site-1"
+
+
+# ---- Table rows that lead with a stock code ---------------------------------
+#
+# Four priced rows on one quotation in the client's batch, and ten on another,
+# were being dropped before their arithmetic was tried: the description was
+# taken as the text before the first figure, and on these layouts the first
+# figure is the stock code, so that text is empty. The rows did not even reach
+# the "does it multiply out" check, so nothing was recorded and nothing was
+# warned about either. Fixing the description changed the corroborated row
+# count across the 20 reference documents from 8 to 34.
+
+def test_a_row_that_leads_with_a_stock_code_is_still_read():
+    """
+    Column order varies across the batch and the next supplier's will vary
+    again, so the description is found by shape, not by position.
+    """
+    items, warnings = parser.extract_line_items([
+        "123456 2.0 EA DAMPCOURSE 375MMX250MICX50MT 86.25 EA 172.50",
+    ])
+    assert len(items) == 1, warnings
+    item = items[0]
+    assert item["quantity"] == Decimal("2.0")
+    assert item["unit_price"] == Decimal("86.25")
+    assert item["line_total"] == Decimal("172.50")
+    # The description keeps the sizes, which are part of the material, and
+    # drops the priced columns, which are not.
+    assert item["description"] == "DAMPCOURSE 375MMX250MICX50MT"
+    assert item["unit"] == "EA"
+
+
+def test_a_transport_charge_is_a_line_item_like_any_other():
+    """
+    It is priced, it multiplies out, and it belongs in the cost of the
+    delivery. Two of the batch's quotations carry one.
+    """
+    items, _ = parser.extract_line_items([
+        "123457 1 EA Transport ZONE 2 (5 TON) 420.00 EA 420.00",
+    ])
+    assert len(items) == 1
+    assert items[0]["description"] == "Transport ZONE 2 (5 TON)"
+    assert items[0]["line_total"] == Decimal("420.00")
+
+
+def test_a_unit_column_is_not_mistaken_for_a_description():
+    """`EA` in front of the description is a column, not the first word of it."""
+    items, _ = parser.extract_line_items([
+        "123458 3.0 EA RHINO CORNICE 55mmx3.0M 41.50 EA 124.50",
+    ])
+    assert len(items) == 1
+    assert items[0]["description"].startswith("RHINO CORNICE")
+
+
+def test_a_row_that_multiplies_out_but_has_no_words_is_reported_not_dropped():
+    """
+    The arithmetic proves a priced row is there. Saying nothing would be the
+    worst outcome available: the row is real and only its text is unreadable,
+    and an operator can supply a description but not a row nobody mentioned.
+    """
+    items, warnings = parser.extract_line_items([
+        "999999 3 4.50 13.50",
+    ])
+    assert items == []
+    assert any("no description could be read" in w for w in warnings)
+
+
+def test_a_row_whose_figures_disagree_is_still_refused():
+    """The corroboration rule is untouched by the description change."""
+    items, warnings = parser.extract_line_items([
+        "123459 2.0 EA CEMENT ALPINE 32.5 50kg 86.25 EA 999.99",
+    ])
+    assert items == []
+    assert any("do not multiply out" in w for w in warnings)

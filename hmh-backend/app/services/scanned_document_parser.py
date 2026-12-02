@@ -867,6 +867,70 @@ _UNIT_TOKEN = re.compile(
 )
 
 
+# A run of letters long enough to be a description rather than a unit token or
+# a stray OCR mark. Digits and the usual size punctuation are allowed *inside*
+# the run, because a material description is full of them -- "DAMPCOURSE
+# 375MMX250MICX50MT" is one description, not a word followed by figures.
+_DESCRIPTION_RUN = re.compile(r"[A-Za-z][A-Za-z0-9 ./()\-\"'&+,%]{2,}")
+
+# A figure with cents, preceded by a space: a priced column, never part of a
+# material description. "375MMX250MIC" stays; " 350.00" does not.
+_PRICED_COLUMN = re.compile(r"\s\d[\d ,]*\.\d{2}(?!\d)")
+
+# A unit column sitting in front of the description.
+_LEADING_UNIT = re.compile(
+    r"^(?:m3|m2|kg|ton|ltr|litres?|bags?|pcs?|units?|sheets?|rolls?|boxes|box"
+    r"|packs?|pk|lm|mm|cum|ea|each|mt)\s+",
+    re.I,
+)
+
+
+def _row_description(line: str) -> str:
+    """
+    The description on a table row, whatever order the columns come in.
+
+    Taking the text before the first figure is right for the layouts that put
+    the description first, and wrong for every layout that leads with a stock
+    code -- there the text before the first figure is empty, and rows that
+    multiply out perfectly were being dropped before the arithmetic was even
+    tried. Four of them on one quotation in the client's batch, including a
+    transport charge.
+
+    So: prefer the text before the first figure, and when that is too short to
+    be a description, fall back to the longest run of letters on the line.
+    That holds for any column order, which is the point -- the batch contains
+    eight table layouts and the ninth will differ again.
+    """
+    probe = _RAND_MARKER.sub(" ", mask_identifiers(line))
+    first = _MONEY.search(probe)
+    leading = line[: first.start()].strip(" .,:;|-_") if first else ""
+    if len(leading) >= 3:
+        return leading
+
+    runs = [m.group(0).strip(" .,:;|-_") for m in _DESCRIPTION_RUN.finditer(line)]
+    if not runs:
+        return ""
+    best = max(runs, key=len)
+
+    # The run is greedy on purpose -- a description contains digits -- so it
+    # reaches into the priced columns that follow. A description does not
+    # contain a figure with cents, so cut at the first one.
+    priced = _PRICED_COLUMN.search(best)
+    if priced:
+        best = best[: priced.start()]
+
+    # Layouts that lead with a stock code usually put the unit next, so the
+    # longest run starts with it: "EA DAMPCOURSE ..." is a unit column and a
+    # description, not a description beginning with the word EA.
+    best = _LEADING_UNIT.sub("", best, count=1)
+
+    best = best.strip(" .,:;|-_")
+    # A unit token on its own ("EA", "m3") is a column, not a description.
+    if _UNIT_TOKEN.fullmatch(best.strip()):
+        return ""
+    return best
+
+
 def extract_line_items(lines: Iterable[str]) -> tuple[list[dict], list[str]]:
     """
     Table rows whose own arithmetic proves them, and nothing else.
@@ -892,12 +956,7 @@ def extract_line_items(lines: Iterable[str]) -> tuple[list[dict], list[str]]:
         amounts = _money_on_line(line)
         if len(amounts) < 3:
             continue
-        # Description is whatever precedes the first figure.
-        probe = _RAND_MARKER.sub(" ", mask_identifiers(line))
-        first = _MONEY.search(probe)
-        description = line[: first.start()].strip(" .,:;|-_") if first else ""
-        if len(description) < 3:
-            continue
+        description = _row_description(line)
         total = amounts[-1]
         # Try each (quantity, unit_price) pair from the remaining figures.
         matched = None
@@ -915,6 +974,16 @@ def extract_line_items(lines: Iterable[str]) -> tuple[list[dict], list[str]]:
             warnings.append(
                 f"A table row was read but its figures do not multiply out, so "
                 f"it was not recorded as a line item: {line[:70]!r}"
+            )
+            continue
+        if len(description) < 3:
+            # The arithmetic proves a priced row is here, so saying nothing
+            # would be the worst outcome: the row was seen, it is real, and
+            # only its text is unreadable. An operator can supply a
+            # description; they cannot supply a row they were never told about.
+            warnings.append(
+                f"A table row multiplies out but no description could be read "
+                f"off it, so it was not recorded: {line[:70]!r}"
             )
             continue
         qty, price = matched
