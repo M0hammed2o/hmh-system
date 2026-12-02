@@ -33,11 +33,19 @@ def list_projects(
     limit: int = Query(20, ge=1, le=100),
     status: Optional[ProjectStatus] = Query(None, description="Filter by project status"),
 ):
-    """List projects. Non-admin roles see only their assigned projects."""
+    """
+    List projects.
+
+    Two filters apply together: the account's company scope, and — for site-level
+    roles — its explicit project assignments.
+    """
+    from app.dependencies import accessible_company_ids
+
     projects, total = project_service.list_projects(
         db, page, limit, status,
         user_id=current_user.id,
         user_role=current_user.role,
+        company_ids=accessible_company_ids(db, current_user),
     )
     return ApiSuccess(
         data=PaginatedResult(
