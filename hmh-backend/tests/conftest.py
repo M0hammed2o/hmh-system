@@ -906,6 +906,47 @@ def ensure_tables():
                 NULLS NOT DISTINCT
         """))
 
+    # migration 0088: credit note allocations.
+    #
+    # Two reasons this has to be here, both of which have bitten before.
+    # create_all() emits no CHECK that lives only in a migration, and it will
+    # not ALTER a table that already exists -- and hmh_test persists between
+    # runs, so ADD COLUMN IF NOT EXISTS is needed for the two columns 0088
+    # puts on `invoices` as well.
+    #
+    # uq_cna_target is the one that matters most: without the NULLS NOT
+    # DISTINCT index, two header-level allocations of the same credit to the
+    # same invoice would both be accepted here and refused in production,
+    # which is exactly the double-credit the index exists to stop.
+    with engine.begin() as conn:
+        conn.execute(_t("ALTER TABLE invoices ADD COLUMN IF NOT EXISTS credit_reason VARCHAR(20)"))
+        conn.execute(_t(
+            "ALTER TABLE invoices ADD COLUMN IF NOT EXISTS involves_stock_return "
+            "BOOLEAN NOT NULL DEFAULT FALSE"
+        ))
+        for name, table, check in (
+            ("ck_cna_amount_positive", "credit_note_allocations", "amount > 0"),
+            ("ck_cna_not_self", "credit_note_allocations",
+             "credit_note_id <> invoice_id"),
+            ("ck_invoice_credit_reason", "invoices",
+             "credit_reason IS NULL OR credit_reason IN ('RETURN', "
+             "'PRICE_ADJUSTMENT', 'DAMAGED', 'SHORT_DELIVERY', 'OVERCHARGE', 'OTHER')"),
+            ("ck_invoice_credit_reason_kind", "invoices",
+             "credit_reason IS NULL OR document_kind = 'CREDIT_NOTE'"),
+        ):
+            conn.execute(_t(f"""
+                DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = '{name}')
+                    THEN ALTER TABLE {table} ADD CONSTRAINT {name} CHECK ({check});
+                    END IF;
+                END $$;
+            """))
+        conn.execute(_t("""
+            CREATE UNIQUE INDEX IF NOT EXISTS uq_cna_target
+                ON credit_note_allocations (credit_note_id, invoice_id, invoice_item_id)
+                NULLS NOT DISTINCT
+        """))
+
     # migration 0076: partial unique index on live AI import jobs.
     # create_all() cannot express a WHERE-filtered unique index, so add it
     # here; without it the duplicate-concurrent-job guard is untested.

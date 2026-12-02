@@ -1,6 +1,21 @@
 /**
  * Live browser audit of the fleet, workshop and company changes.
  *
+ * NOT CURRENTLY RUNNABLE: no committed seeder provides its fixtures.
+ *
+ * Ten of these cases assert against data that exists in no script in
+ * hmh-backend/scripts: five companies, a repair history long enough to
+ * paginate, a R5 000 mechanic settlement paid in two instalments, a fuel
+ * timeline with more than ten entries, and two BOQ rows for one item. The
+ * connected demo seeder provides none of those, so the cases fail looking for
+ * records that were never created -- which reads as a regression and is not
+ * one. Three of them pass incidentally, because they assert things the demo
+ * does happen to provide.
+ *
+ * Writing that fixture is a bounded piece of work and worth doing; inventing
+ * data to make the assertions go green would not be. Until then these are
+ * reported as not run, with this as the reason.
+ *
  * Runs against a LOCAL stack: a backend on 127.0.0.1:8010 bound to the
  * throwaway `hmh_audit` database, and a preview build of this frontend
  * pointed at it. Every record it touches is synthetic. Nothing here reaches
@@ -11,8 +26,20 @@
 
 import { expect, test } from "../support/local-only.mjs";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-const SHOTS = "docs/testing/screenshots";
+/**
+ * Screenshots go outside the repository.
+ *
+ * This spec used to write into `docs/testing/screenshots`, which is a tracked
+ * directory -- so a browser run left modified and untracked PNGs of real-looking
+ * financial data in the working tree, and a careless `git add -A` would commit
+ * them to a public repository. The standing instruction on this project is that
+ * private screenshots are never committed, and the other audit specs already
+ * take the destination from the environment with a temp-directory default.
+ */
+const SHOTS = process.env.SYSTEM_AUDIT_SHOTS ?? join(tmpdir(), "hmh-full-system-audit");
 // Supplied by the environment, never committed. These address a throwaway
 // local account that exists only in the `hmh_audit` database; a literal here
 // would still be a password in a public repository.

@@ -81,15 +81,15 @@ test("an explicit cross-reference links itself and a resemblance does not",
     await openExternal(page);
     await searchAgain(page);
 
-    // Invoice 85956 quotes "delivery note 89533" in its notes. That is a
+    // Invoice 40156 quotes "delivery note 40258" in its notes. That is a
     // fact read off the paper, so it is linked automatically.
     await page.getByRole("button", { name: /Suggested matches/ }).click();
     await page.screenshot({ path: `${SHOTS}/02-suggested.png`, fullPage: true });
 
-    // 86012 quotes nothing. Same supplier, same site, invoiced the day after
+    // 40157 quotes nothing. Same supplier, same site, invoiced the day after
     // a delivery — a real candidate on circumstance alone, which must be
     // proposed for a decision rather than confirmed.
-    const proposal = page.locator("article", { hasText: "86012" }).first();
+    const proposal = page.locator("article", { hasText: "40157" }).first();
     await expect(proposal).toBeVisible();
     await expect(proposal.getByRole("button", { name: /^Confirm match/ })).toBeVisible();
     await expect(proposal.getByRole("button", { name: /^Reject match/ })).toBeVisible();
@@ -105,7 +105,7 @@ test("line matching pairs descriptions that differ in case and punctuation",
     await searchAgain(page);
     await page.getByRole("button", { name: /Suggested matches/ }).click();
 
-    const card = page.locator("article", { hasText: "86012" }).first();
+    const card = page.locator("article", { hasText: "40157" }).first();
     await card.getByRole("button", { name: /^Match lines/ }).click();
 
     const dialog = page.getByRole("dialog", { name: /Match invoice lines/ });
@@ -234,7 +234,7 @@ test("a statement reconciliation creates nothing", async ({ page }) => {
   // One line this system holds and one it has never seen. The second is the
   // finding worth having: an uncaptured invoice is a cost nobody knows about.
   await dialog.getByLabel(/^Statement lines$/).fill(
-    "Tax Invoice 85956\t5 750.00\nTax Invoice 99999\t2 400.00\nTOTAL DUE\t8 150.00",
+    "Tax Invoice 40156\t5 750.00\nTax Invoice 99999\t2 400.00\nTOTAL DUE\t8 150.00",
   );
   await expect(dialog.getByText(/2 line\(s\) read/)).toBeVisible();
 
