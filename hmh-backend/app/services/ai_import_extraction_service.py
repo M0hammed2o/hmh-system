@@ -623,48 +623,103 @@ def _pdf_page_count(file_bytes: bytes) -> Optional[int]:
         return None
 
 
+def _rasterise_blocks(file_bytes: bytes, mime: str) -> tuple[list[dict], list[str]]:
+    """
+    Render a document to page images and return provider blocks plus warnings.
+
+    This is what rescues the cases the direct path refuses: a PDF too large or
+    too long for a single document block, and a format the provider cannot read
+    (HEIC). Rendering downscales each page to the longest edge the provider uses
+    anyway, so a 40 MB scan becomes a few hundred kilobytes without losing any
+    resolution the model would have seen.
+    """
+    from app.services import pdf_render_service as render
+
+    if mime == _PDF_MIME:
+        result = render.render_pdf(file_bytes)
+        if not result.pages:
+            raise ExtractionUnavailable(
+                "The PDF produced no readable pages when rendered."
+            )
+        return render.as_vision_blocks(result.pages), list(result.warnings)
+
+    page = render.render_image(file_bytes)
+    return render.as_vision_blocks([page]), []
+
+
 def _extract_vision(file_bytes: bytes, mime_type: str) -> DocumentExtractionPayload:
     if not ai_available():
         raise ExtractionUnavailable("ANTHROPIC_API_KEY is not configured.")
 
     mime = (mime_type or "").lower()
+    warnings: list[str] = []
+    blocks: Optional[list[dict]] = None
 
-    if len(file_bytes) > _MAX_VISION_BYTES:
-        raise ExtractionUnavailable(
-            f"The file is {len(file_bytes) / 1024 / 1024:.1f} MB, which exceeds the "
-            f"{_MAX_VISION_BYTES / 1024 / 1024:.1f} MB the provider accepts once base64-encoded. "
-            f"Split it or upload a smaller scan."
-        )
-
-    if mime == _PDF_MIME:
+    oversized = len(file_bytes) > _MAX_VISION_BYTES
+    too_many_pages = False
+    if mime == _PDF_MIME and not oversized:
         pages = _pdf_page_count(file_bytes)
         page_cap = (
             _MAX_PDF_PAGES_SMALL_CONTEXT if ai_model() in _SMALL_CONTEXT_MODELS
             else _MAX_PDF_PAGES
         )
-        if pages is not None and pages > page_cap:
-            raise ExtractionUnavailable(
-                f"The PDF has {pages} pages; the provider accepts at most {page_cap} "
-                f"for the configured model. Split it into smaller documents."
-            )
+        too_many_pages = pages is not None and pages > page_cap
 
-    encoded = base64.standard_b64encode(file_bytes).decode("ascii")
+    unsupported_mime = mime != _PDF_MIME and mime not in _VISION_IMAGE_MIMES
+    needs_rendering = oversized or too_many_pages or unsupported_mime
 
-    if mime == _PDF_MIME:
-        media_block = {
-            "type": "document",
-            "source": {"type": "base64", "media_type": _PDF_MIME, "data": encoded},
-        }
-    elif mime in _VISION_IMAGE_MIMES:
-        media_block = {
-            "type": "image",
-            "source": {"type": "base64", "media_type": mime, "data": encoded},
-        }
+    # Why the direct path will not do. Kept as a sentence so that if rendering
+    # also fails, the caller is told the *original* problem rather than only
+    # that a fallback they never asked for did not work.
+    if oversized:
+        reason = (
+            f"The file is {len(file_bytes) / 1024 / 1024:.1f} MB, which exceeds the "
+            f"{_MAX_VISION_BYTES / 1024 / 1024:.1f} MB the provider accepts once "
+            f"base64-encoded."
+        )
+    elif too_many_pages:
+        reason = (
+            f"The PDF has more pages than the provider accepts in one request for the "
+            f"configured model."
+        )
+    elif unsupported_mime:
+        reason = f"No vision support for MIME type '{mime}'."
     else:
-        # HEIC and friends: the provider cannot read them directly.
-        raise ExtractionUnavailable(f"No vision support for MIME type '{mime}'.")
+        reason = ""
 
-    return _call_model([media_block, {"type": "text", "text": _USER_INSTRUCTION}], mode="vision")
+    if needs_rendering:
+        # Previously each of these three conditions raised and lost the document
+        # to manual capture. Rendering turns all of them into an ordinary read.
+        try:
+            blocks, render_warnings = _rasterise_blocks(file_bytes, mime)
+            warnings.extend(render_warnings)
+            warnings.append(
+                f"{reason} Its pages were rendered and downscaled instead, which is "
+                f"what the provider reads."
+            )
+        except Exception as exc:          # noqa: BLE001 - report why, then degrade
+            raise ExtractionUnavailable(
+                f"{reason} Rendering its pages to images instead also failed: {exc}"
+            ) from exc
+    else:
+        encoded = base64.standard_b64encode(file_bytes).decode("ascii")
+        if mime == _PDF_MIME:
+            media_block = {
+                "type": "document",
+                "source": {"type": "base64", "media_type": _PDF_MIME, "data": encoded},
+            }
+        else:
+            media_block = {
+                "type": "image",
+                "source": {"type": "base64", "media_type": mime, "data": encoded},
+            }
+        blocks = [media_block]
+
+    payload = _call_model(
+        [*(blocks or []), {"type": "text", "text": _USER_INSTRUCTION}], mode="vision"
+    )
+    payload.warnings.extend(warnings)
+    return payload
 
 
 # ── Strategy: OCR text ────────────────────────────────────────────────────────
