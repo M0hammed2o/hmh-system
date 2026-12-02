@@ -532,18 +532,43 @@ def test_existing_partially_paid_invoice_keeps_its_derived_status(db):
 
 # ── Unsupported document types ────────────────────────────────────────────────
 
-def test_credit_note_is_refused_with_the_gap_explained(db):
-    """There is no credit note record in this system; we say so rather than improvise."""
+def test_a_credit_note_posts_as_a_negative_invoice(db):
+    """
+    Credit notes used to be refused here, because the system had nowhere to put
+    one. Migration 0084 gave them somewhere: a credit note is an Invoice of kind
+    CREDIT_NOTE carrying a **negative** total, so that every existing
+    `sum(total_amount)` — supplier balances, project spend, the dashboard —
+    nets it without a special case anywhere.
+
+    This test replaced one asserting the old refusal, which commit c137523 made
+    obsolete without updating it.
+    """
+    from app.models.invoice import Invoice
+
     actor, actor_row, project, site, supplier, item = _setup(db)
     document = make_import_document(
         db, uploaded_by=actor_row["id"], project_id=project["id"],
         supplier_id=supplier["id"], document_type=AIImportDocumentType.SUPPLIER_CREDIT_NOTE,
     )
 
-    with pytest.raises(posting.PostingRefused) as exc:
-        posting.post_document(db, document, _payload(credit_note("Acme Supplies")), actor)
-    assert "credit note record" in str(exc.value)
-    assert "known gap" in str(exc.value)
+    result = posting.post_document(
+        db, document, _payload(credit_note("Acme Supplies")), actor,
+    )
+    db.commit()
+    assert result is not None
+
+    note = (
+        db.query(Invoice)
+        .filter(
+            Invoice.project_id == uuid.UUID(project["id"]),
+            Invoice.document_kind == "CREDIT_NOTE",
+        )
+        .one()
+    )
+    assert float(note.total_amount) < 0, (
+        "a credit note must be stored negative, or it increases what is owed"
+    )
+    assert float(note.total_amount) == -1380.00
 
 
 def test_payment_proof_does_not_create_a_payment(db):
