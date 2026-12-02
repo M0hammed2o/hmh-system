@@ -731,3 +731,59 @@ def test_a_row_whose_figures_disagree_is_still_refused():
     ])
     assert items == []
     assert any("do not multiply out" in w for w in warnings)
+
+
+# ---- The supplier's product code ---------------------------------------------
+#
+# Measured over the 20 reference documents, the code was not captured at all:
+# every one of the 34 extracted rows returned none, although most of those rows
+# begin with it. Capturing it took one rule -- the leading token, when it is not
+# one of the row's own figures -- and took the corpus from 0 codes to 29, of
+# which 26 agree with the documents. The three that do not are OCR reading a
+# letter as a digit, which is the same exposure the description has always had.
+
+def test_a_leading_alphanumeric_code_is_captured():
+    items, _ = parser.extract_line_items([
+        "BLKLIN 6.000 each Lintel SmBlock 140x70mm 71.64 429.84",
+    ])
+    assert len(items) == 1
+    assert items[0]["stock_code"] == "BLKLIN"
+
+
+def test_a_purely_numeric_product_code_is_captured():
+    """
+    Several layouts use a six-digit code. Refusing all-digit tokens lost most
+    of the corpus's codes, so length and the absence of a decimal are what
+    separate a code from a quantity column.
+    """
+    items, _ = parser.extract_line_items([
+        "123456 2.0 EA DAMPCOURSE 375MMX250MICX50MT 86.25 EA 172.50",
+    ])
+    assert len(items) == 1
+    assert items[0]["stock_code"] == "123456"
+
+
+def test_a_quantity_is_never_reported_as_a_product_code():
+    """
+    The failure mode worth guarding: a layout that leads with the quantity.
+    Three digits or fewer, or anything carrying a decimal, is a column.
+    """
+    for row in [
+        "9 m3 N25mpa19mm 90mm 1472.60 13253.40",
+        "2.0 EA DAMPCOURSE 375MM 86.25 172.50",
+        "25 bags Cement 32.5 50kg 86.25 2156.25",
+    ]:
+        items, _ = parser.extract_line_items([row])
+        assert items, f"the row should still be read: {row!r}"
+        assert items[0]["stock_code"] is None, (
+            f"a quantity was reported as a product code in {row!r}: "
+            f"{items[0]['stock_code']!r}"
+        )
+
+
+def test_a_row_with_no_leading_code_withholds_one():
+    items, _ = parser.extract_line_items([
+        "Fuel Levy Vat Exempt 9 m3 R52.00 0% R52.00 R 468.00",
+    ])
+    assert len(items) == 1
+    assert items[0]["stock_code"] is None
