@@ -44,6 +44,15 @@ pypdf>=4.0.0                  # Pure-Python PDF text extraction (no binary deps 
 PyMuPDF>=1.24.0
 Pillow>=10.0.0                # Page-image rotation and downscaling for pdf_render_service
 
+# pytesseract is the Python binding for the tesseract binary, and the code has
+# imported it since local OCR existed -- it was simply never declared, so the
+# pipeline read scanned documents on a developer's machine and would have
+# reported local OCR unavailable anywhere built from this file. The binding and
+# the engine are separate installs: this line gets the binding, and the engine
+# is a system package, which is why hmh-backend/Dockerfile exists.
+pytesseract>=0.3.10
+
+
 # AI / LLM
 # 0.109.1 is the version verified against this code. The AI Document Import
 # engine calls messages.create(output_config=...), which older releases do
