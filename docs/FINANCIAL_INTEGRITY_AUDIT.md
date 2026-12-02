@@ -189,10 +189,10 @@ the browser suite at all.
 reference is lazy and the amount class allows internal whitespace, which it
 must, because a statement prints `5 750.00`. So
 
-    Tax Invoice 85956 <tab> 5 750.00
+    Tax Invoice 40156 <tab> 5 750.00
 
-split as reference `Tax Invoice` and amount `85956 5 750.00`, stripped to
-**859 565 750.00**. A R5 750 line was read as R859 million; the on-screen
+split as reference `Tax Invoice` and amount `40156 5 750.00`, stripped to
+**401 565 750.00**. A R5 750 line was read as R401 million; the on-screen
 statement total came to R1.86 billion against a R13 168 balance, and the
 reference — now missing its document number — matched no invoice, so a line
 this system *does* hold was reported as not recorded.
@@ -204,7 +204,7 @@ hiding in a supplier's statement.
 The amount is now built from the last whitespace-separated token and extended
 leftward only while the join is a real thousands group — the token to the left
 is one to three digits and the group already collected begins with exactly
-three. `85956` is five digits, so it stays in the reference. Twelve
+three. `40156` is five digits, so it stays in the reference. Twelve
 representative lines were checked, including comma-decimal, point-decimal,
 thin-space thousands, and a parenthesised credit.
 
@@ -231,42 +231,100 @@ the limits section.
 
 ## Recorded, not fixed
 
-### 13. IMPORTANT — a credit note may exceed the invoice it credits
+### 13. RESOLVED (2026-12-02, migration 0088) — a credit note could exceed
+the invoice it credited
 
-`create_credit_note` validates project and supplier and applies no amount test,
-and `outstanding_on_invoice` never looks at `credits_invoice_id`. A R15 000
-credit against a R11 500 invoice is accepted, leaving it net −R3 500.
+**Was.** `create_credit_note` validated project and supplier and applied no
+amount test, and `outstanding_on_invoice` never looked at `credits_invoice_id`.
+A R15 000 credit against a R11 500 invoice was accepted, leaving it net
+−R3 500 — while `_settle_existing_invoice` refused the arithmetically identical
+case for a *payment* forty lines away. A credit also did not reduce the balance
+receipt matching worked from, so an invoice part-credited and then paid in full
+read as part-unpaid indefinitely.
 
-**Why not fixed here.** Over-crediting is legitimate in practice — a supplier
-issues a credit covering several invoices and names the largest. Refusing it
-would block real documents, and the right design is probably to let a credit
-note reference several invoices, which is a schema change of its own and beyond
-this scope. The asymmetry the reviewer notes is real and worth resolving
-deliberately: `_settle_existing_invoice` refuses the arithmetically identical
-case for a payment forty lines away.
+**Why a blanket ban was wrong, and still is.** Over-crediting a named invoice
+is often legitimate: a supplier issues one credit covering several invoices and
+prints the largest invoice's number on it, and another credits the *account*
+rather than any named document — which is why `credits_invoice_id` has always
+been nullable. Refusing every credit larger than the invoice it names would
+have rejected ordinary paperwork.
 
-**Consequence meanwhile.** A credit note does not reduce the outstanding balance
-used by receipt matching, so an invoice part-credited and then paid in full
-shows as part-unpaid. Visible, not silent.
+**How it is resolved.** Migration 0088 adds `credit_note_allocations`: how much
+of a credit note applies to which invoice, and optionally to which of its
+lines. A credit is apportioned across the invoices it covers and whatever is
+not apportioned stays a credit on the supplier's account. So over-crediting a
+*particular* invoice is now impossible, while a credit spanning several is
+captured in full and has somewhere truthful to go.
 
-### 14–18. MINOR — recorded with their rationale
+The checks are per-invoice and in aggregate: several credits against one
+invoice cannot exceed it between them, two allocations in a single request
+cannot exceed it together (the allocation loop flushes so each sees the last),
+and nothing can be apportioned beyond the credit note's own face value.
+Crediting across suppliers or projects is refused outright — either would move
+cost somewhere no report would catch it. Line-level allocations are bounded by
+the line's own value.
 
-* **`LineArithmetic.derived` is computed and discarded.** `compute_line` records
-  which figures came from the supplier and which it derived, and nothing stores
-  it, so a later edit cannot tell them apart. Worth a column; not one to add
-  without deciding what reads it.
-* **`.quantize()` without `ROUND_HALF_UP` in four places** —
-  `convert_quantity` and three sites in `supplier_statement_service`. Banker's
-  rounding on money, a cent per affected line. `invoice_item_service` is correct
-  throughout.
-* **`material_position` does its money arithmetic in `float`** with Python's
-  half-even `round()`. Reporting only, cent-level.
-* **`convert_quantity` truncates to zero across very large unit ratios** (1 g →
-  0.000 tonne), returning 0.0 rather than the documented `None`. No construction
-  material in this system is affected.
-* **A STANDARD line printed with inclusive + VAT but no exclusive never gets an
-  exclusive total**, so `subtotal_excl_vat` understates while `total_incl_vat` is
-  right. `incl − vat` would give it.
+`outstanding_on_invoice` now subtracts credits, which closes the second half.
+
+Two things deliberately left alone. The credited invoice keeps the values the
+supplier issued — the adjustment is a separate row, so both the pre-credit and
+post-credit positions stay reportable. And nothing moves stock:
+`invoices.involves_stock_return` records whether material went back and is read
+by no code at all, because most credits are issued for a price adjustment or an
+overcharge where nothing moved, and reversing a stock movement because a PDF
+arrived would take material off a site that still has it.
+
+**Verified.** 36 tests in `tests/test_credit_notes.py`, plus two PostgreSQL
+concurrency tests in `tests/test_concurrency_allocation.py` — one proving two
+sessions cannot both fully credit the same invoice when released
+simultaneously, one proving the lock does not serialise credits to unrelated
+invoices. Migration verified up, down and up again on a throwaway database.
+
+### 14. RECORDED — `LineArithmetic.derived` is computed and discarded
+
+`compute_line` records which figures came from the supplier and which it
+derived, and nothing stores it, so a later edit cannot tell them apart.
+
+**Still not fixed, and deliberately.** It wants a column, and the original note
+was right that it is not one to add without deciding what reads it. An unread
+column is worse than an absent one: it looks like a feature, drifts out of date,
+and the first consumer written against it inherits whatever was in there. The
+decision to make is whether the invoice line editor should visibly distinguish
+a printed figure from a computed one — a product question, not a defect.
+
+### 15–18. RESOLVED (2026-12-02)
+
+* **`.quantize()` without `ROUND_HALF_UP` — fixed.** Four sites: `convert_quantity`
+  and three in `supplier_statement_service`. Decimal's default is
+  ROUND_HALF_EVEN, which on money is banker's rounding: 0.125 becomes 0.12 where
+  South African commercial practice, and every other money path in this
+  codebase, gives 0.13. A cent per affected line, systematically in one
+  direction.
+* **`material_position` did its money arithmetic in `float` — fixed.**
+  `invoiced_value` now accumulates as `Decimal` and quantizes with
+  ROUND_HALF_UP, and the pro-rata `financial_variance` that divides it is
+  Decimal throughout rather than mixing in a float quantity. Reporting only,
+  but this is the screen a quantity surveyor reconciles against a supplier's
+  statement, and a figure that disagrees by a cent costs more time than it
+  saves.
+* **`convert_quantity` truncating to zero — fixed.** A conversion that is real
+  but does not survive three decimal places (1 g in tonnes is 0.000001)
+  returned 0.000, which on a delivery line reads as "nothing arrived". It now
+  returns `None` with a basis saying the figure cannot be expressed at that
+  scale — a different claim, and the true one. No material in this system is
+  affected; a figure that means the wrong thing still should not be returned.
+* **A STANDARD line with inclusive + VAT but no exclusive — fixed.** The
+  exclusive total is now derived as `incl − vat`. Without it
+  `subtotal_excl_vat` understated the invoice by the whole of that line while
+  `total_incl_vat` was right, so the two headline figures disagreed by an
+  amount no VAT rate explains. It is subtraction, not an estimate: both inputs
+  came off the document.
+
+**Verified.** 117 tests across `test_invoice_items.py` and
+`test_invoice_delivery_links.py` pass against the changes. Finding 16's fix
+surfaced a latent coupling on the way — the pro-rata variance divided the
+value by a float quantity, which raises once the value is a Decimal — and that
+is now Decimal on both sides.
 
 ---
 
