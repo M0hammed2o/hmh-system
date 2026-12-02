@@ -76,6 +76,43 @@ Against a non-local database the script refuses unless the password is
 supplied that way, because resetting a live administrator's credentials is
 not something a seed script should do on its own.
 
+### Rotating the production owner password
+
+Read this first: the password these scripts used to carry is **in this
+repository's published history** and cannot be taken out of it without
+rewriting shared history. Separately, `main.py` runs `seed_owner.py` on
+startup whenever `RUN_STARTUP_SEED=true`, and the old script *reset* the
+account every time it ran — and its own comment says the flag was meant to be
+"enabled only long enough to seed production once". So it is reasonable to
+assume the published value is, or has been, the live owner password.
+
+Deciding whether to rotate is the account owner's call, not a deployment
+step, which is why nothing here does it. When you decide to:
+
+1. **Check the flag first.** In the Render dashboard, confirm
+   `RUN_STARTUP_SEED` is unset or `false` on `hmh-backend`. If it is `true`,
+   turn it off before anything else: otherwise the next deploy would have
+   reset the password again. (The current code also declines when `APP_ENV` is
+   production, but the running deployment may predate that.)
+2. **Change it through the application**, signed in as the owner, using the
+   normal password-change screen. That writes one `password_hash` and leaves
+   the audit trail the application writes for any credential change.
+3. **Do not use a seed script against production.** It would work with
+   `HMH_SEED_OWNER_PASSWORD` set, and it is still the wrong tool: a seeder
+   also normalises role, active flag and lockout fields, so it can quietly
+   undo a deliberate account state.
+4. **Then check the deploy logs.** The old script printed the password to
+   stdout, so any deploy that ran it put the value in Render's log. Those logs
+   are the second place the old password lives; rotating without clearing or
+   expiring them leaves it readable.
+5. **Tell anyone who signs in with it.** There is one owner account and the
+   browser audit suite authenticates as it — the suite takes its credential
+   from `AUDIT_PASSWORD`, so that environment variable needs the new value
+   too.
+
+Affected environment: production only. Development and test databases are
+disposable and are reseeded with a generated password.
+
 ---
 
 ## Run Automated Tests
