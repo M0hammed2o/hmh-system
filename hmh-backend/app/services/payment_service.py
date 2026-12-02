@@ -7,7 +7,7 @@ from typing import Optional
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.core.exceptions import ConflictError, NotFoundError
+from app.core.exceptions import ConflictError, NotFoundError, ValidationError
 from app.models.payment import Payment
 from app.models.project import Project
 from app.schemas.payment import PaymentCreate, PaymentUpdate
@@ -142,6 +142,22 @@ def create_payment(
             raise ConflictError(
                 f"Payment reference '{data.payment_reference}' already exists in this project."
             )
+
+    # Refused here, with words, rather than left to the database.
+    #
+    # `payment_date` is NOT NULL in the schema and the request schema accepts
+    # it as optional, so a payment submitted without one reached the insert and
+    # came back as a 500. The payments screen sends null when the field is left
+    # blank, so it was easy to hit.
+    #
+    # Not defaulted to today: this date is what reconciliation, supplier
+    # statements and ageing place the payment by, and putting an invented date
+    # on money is worse than refusing the request.
+    if data.payment_date is None:
+        raise ValidationError(
+            "A payment date is required. It is the date the money moved, and "
+            "reconciliation, statements and ageing are all worked out from it."
+        )
 
     payment = Payment(
         invoice_id=data.invoice_id,

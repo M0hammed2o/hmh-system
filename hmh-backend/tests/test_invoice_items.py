@@ -1162,6 +1162,8 @@ def test_statement_says_when_we_have_already_paid(db, ctx):
         supplier_id=uuid.UUID(ctx["supplier"]["id"]),
         project_id=uuid.UUID(ctx["project"]["id"]),
         payment_type=PaymentType.SUPPLIER, amount_paid=1000.0, amount=1000.0,
+        # NOT NULL in the schema since 0001; the model used to disagree.
+        payment_date=_now().date(),
         status=PaymentStatus.PAID, created_at=_now(), updated_at=_now(),
     ))
     db.commit()
@@ -1185,6 +1187,8 @@ def test_a_pending_payment_does_not_count_as_settled(db, ctx):
         supplier_id=uuid.UUID(ctx["supplier"]["id"]),
         project_id=uuid.UUID(ctx["project"]["id"]),
         payment_type=PaymentType.SUPPLIER, amount_paid=1000.0, amount=1000.0,
+        # NOT NULL in the schema since 0001; the model used to disagree.
+        payment_date=_now().date(),
         status=PaymentStatus.PENDING, created_at=_now(), updated_at=_now(),
     ))
     db.commit()
