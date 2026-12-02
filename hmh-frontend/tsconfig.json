@@ -1,4 +1,12 @@
 {
+  // `files: []` with project references makes this file check *nothing* on
+  // its own: `tsc --noEmit` resolves no inputs here, finds no errors, and
+  // exits 0. Plain `tsc` does not follow `references` — only `tsc -b` does,
+  // and that needs `composite`, which cannot be combined with the `noEmit`
+  // these projects rely on. So the `typecheck` script names both projects
+  // explicitly instead. Leaving this file as the entry point is what let
+  // 118 real errors sit unreported, one of which meant a whole screen
+  // rendered nothing at all. Do not point a verification command here.
   "files": [],
   "references": [
     { "path": "./tsconfig.app.json" },

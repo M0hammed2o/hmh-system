@@ -76,7 +76,11 @@ services:
   - type: web
     name: hmh-frontend
     runtime: static
-    buildCommand: npm ci && npm run build
+    # Fail-closed, like the backend's release command above: a type error
+    # must stop the deploy rather than ship. `npm run typecheck` names both
+    # tsconfig projects explicitly -- plain `tsc --noEmit` on the root
+    # config checks no files and always passes.
+    buildCommand: npm ci && npm run typecheck && npm run build
     staticPublishPath: ./dist
     rootDir: hmh-frontend
     routes:
