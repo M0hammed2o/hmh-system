@@ -128,18 +128,44 @@ def get_dashboard_stats(
         pay_q = pay_q.filter(Payment.supplier_id == supplier_id)
     approved_payments = pay_q.scalar() or 0
 
-    # Outstanding — invoices not yet fully paid
-    out_q = db.query(func.coalesce(func.sum(Invoice.total_amount), 0)).filter(
-        Invoice.status.in_([
-            RecordStatus.SUBMITTED, RecordStatus.APPROVED, RecordStatus.SENT,
-            RecordStatus.INVOICED, RecordStatus.PARTIALLY_PAID,
-        ])
-    )
+    # Outstanding — invoices not yet fully paid.
+    #
+    # Findings 19 and 20 of docs/FINANCIAL_INTEGRITY_AUDIT.md were the same two
+    # mistakes in dashboard_service, and this is the second place they lived.
+    # Filtering on status alone means a credit note — captured as DRAFT, with a
+    # negative total — neither nets itself nor nets through its allocations, so
+    # a part-credited invoice reported at its full value here while the invoice
+    # screen reported it reduced. And should a credit note ever reach one of
+    # these statuses it would subtract itself twice.
+    unpaid_statuses = [
+        RecordStatus.SUBMITTED, RecordStatus.APPROVED, RecordStatus.SENT,
+        RecordStatus.INVOICED, RecordStatus.PARTIALLY_PAID,
+    ]
+    scope = []
     if project_id:
-        out_q = out_q.filter(Invoice.project_id == project_id)
+        scope.append(Invoice.project_id == project_id)
     if supplier_id:
-        out_q = out_q.filter(Invoice.supplier_id == supplier_id)
-    outstanding_payments = out_q.scalar() or 0
+        scope.append(Invoice.supplier_id == supplier_id)
+
+    out_q = db.query(func.coalesce(func.sum(Invoice.total_amount), 0)).filter(
+        Invoice.status.in_(unpaid_statuses),
+        Invoice.document_kind != "CREDIT_NOTE",
+        *scope,
+    )
+    # Only credit that has been apportioned to one of these invoices. An
+    # unapportioned credit sits on the supplier's account and is not set
+    # against any particular invoice.
+    from app.models.credit_note_allocation import CreditNoteAllocation
+
+    credited = (
+        db.query(func.coalesce(func.sum(CreditNoteAllocation.amount), 0))
+        .join(Invoice, Invoice.id == CreditNoteAllocation.invoice_id)
+        .filter(Invoice.status.in_(unpaid_statuses),
+                Invoice.document_kind != "CREDIT_NOTE",
+                *scope)
+        .scalar() or 0
+    )
+    outstanding_payments = (out_q.scalar() or 0) - credited
 
     return {
         "total_spend": float(total_spend),

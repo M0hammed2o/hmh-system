@@ -59,6 +59,12 @@ class ExtractedLineItem(BaseModel):
     """A single document line. Quantities and prices stay optional on purpose."""
 
     description: Optional[str] = None
+    # The row exactly as the document prints it. The cleaned description is cut
+    # at the first figure with cents, which on the client's own tax invoice
+    # falls before the delivery-note number buried in the line text -- so this
+    # is where a cross-reference survives, and invoice_delivery_link_service
+    # needs one to propose a link at all.
+    source_line: Optional[str] = None
     stock_code: Optional[str] = None
     quantity: Optional[float] = None
     unit: Optional[str] = None

@@ -1,0 +1,417 @@
+# Release handover — 2026-12-02
+
+Written for the account owner. Everything here was measured in this session;
+where something could not be measured, it says so and says what would settle it.
+
+## 1. Git and pull request status
+
+| | |
+|---|---|
+| Working branch | `release/external-procurement-sanitised`, pushed to `feat/external-procurement-invoice-delivery-matching` |
+| **PR #12** | **MERGED** as `c21151d` at 18:55Z on 2026-12-02, **by the account owner** — not by Claude, which was never authorised to merge |
+| **PR #13** | Open, against `main`, carrying the six commits written after that merge |
+| Migration head | **0088** |
+| Working tree | Clean, apart from two untracked files that belong to the owner (`HMH_Payroll_System_Proposal.md`, `invoices/`), now also in `.git/info/exclude` so no `git add -A` can stage them |
+
+**Recovery references, all verified present:**
+
+- Tag `recovery/pre-release-2026-12-02` → `4b00a0b`, the tip of the original
+  unsanitised branch.
+- Local branch `feat/external-procurement-invoice-delivery-matching` still at
+  its 23-commit tip.
+- A verified bundle, 12.7 MB, at `C:\Users\junsm\Documents\HMH-Recovery\`.
+  **Not uploaded anywhere**, because it carries the unaudited history verbatim.
+
+## 2. The outgoing history security audit
+
+The publishable history was **rebuilt from the branch's own remote tip**, because
+one intermediate commit had introduced real supplier registration and account
+numbers, real document references and real invoice totals into test fixtures,
+and a later commit replaced them. Sanitising a tip does not unsay what an
+earlier revision said, and a push uploads every revision.
+
+Every added line and every commit message in the outgoing range was scanned
+against the real values read off the client's documents, plus regex families for
+registration numbers, account numbers, connection strings, provider keys,
+private keys and tokens:
+
+| | Original history | Published history |
+|---|---|---|
+| Client document references | 15 | **0** |
+| Client financial figures | 78 | **0** |
+| Client supplier names | 7 | **0** |
+| Leaks in commit messages | 2 | **0** |
+
+What remains is deliberate and non-secret: sequential `4000000001`–`04`
+placeholders, one `99…33` placeholder, a test's own fixture string, and two
+loopback database URLs. Every push since has been re-audited and come back
+clean.
+
+The rebuild was a **fast-forward**. Nothing was rewritten and nothing was
+force-pushed.
+
+**Still in published history and not fixable from here:** two client invoice
+numbers and one delivery note number, in commits pushed before this work and
+now merged to `main`. Removing them means force-pushing shared history.
+
+## 3. Backend test results
+
+Full suite against real PostgreSQL, not SQLite:
+
+**2187 collected · 2185 passed · 0 failed · 2 skipped.**
+
+Stated precisely, because the last two were not in the same run: one complete
+run of 39 m 57 s gave **2183 passed, 2 failed, 2 skipped**, and both failures
+were tests I had written and never executed — they called the analytics
+function by a name it does not have. Corrected, and that file now passes 7 of
+7. **The whole suite was not re-run after that one-line change to a test
+file**, so 2183 of the 2185 were observed together and 2 were observed
+separately.
+
+The two skips are legitimate: a POSIX mode-bit assertion that means nothing on
+Windows and does run in CI on Linux, and one parametrised case covered by a
+dedicated test beside it. Roughly 250 of these tests are new across this work.
+
+Suites of particular interest, all passing: 36 credit-note tests plus 2
+concurrency cases, 13 receipt-atomicity tests, 7 PostgreSQL concurrency tests,
+25 company-access enforcement tests plus 10 administration tests, 25
+seed-credential tests, 8 storage round-trip tests, 82 extraction-parser tests,
+31 invoice-to-delivery link tests, and 7 on the outstanding-balance figures.
+
+## 4. TypeScript, unit tests and the production build
+
+| | |
+|---|---|
+| `npm run typecheck` | **clean, exit 0** — both the app and node projects named explicitly |
+| Frontend unit tests | **26 passed** (`StatementReconcileDialog`) |
+| Production build | **clean, 16.7 s** |
+
+The typecheck was previously vacuous: it ran `tsc --noEmit` against a root
+config carrying `"files": []`, resolved no inputs and exited 0. Behind it were
+118 errors, 34 of them real defects.
+
+## 5. Browser verification
+
+**54 of 54 runnable cases pass. No failures, no retries.**
+
+| Group | Cases | Result |
+|---|---|---|
+| vehicle | 7 | 7 passed |
+| procurement | 36 | 36 passed |
+| fuel | 11 | 11 passed |
+| `full-system-audit` | 10 | **not runnable** — fixture missing |
+
+The earlier 50-of-54 had two causes and **neither was the product**: the
+account-lockout cascade, now prevented by proving the credential over HTTP
+before any spec starts, and two groups being run against one database at once.
+
+`scripts/run-audit-group.sh` makes this reproducible. The ten unrunnable cases
+are specified in `docs/BROWSER_SUITE_STATUS.md`, and **every requirement is
+synthetic** — five company rows, 35 repairs on a vehicle an existing seeder
+already creates, eleven fuel entries, a second vehicle, one mixed-cost repair
+and a BOQ with a duplicated row. No client data is needed; the seeder is simply
+not written.
+
+## 6. Document extraction accuracy
+
+Measured through `upload_document` → `process_document`, the functions the
+route and the worker call, against a populated isolated staging database.
+
+**Headers**, over 21 uploads (20 documents plus one deliberate duplicate):
+
+| Field | Extracted |
+|---|---|
+| Document reference | 15 |
+| Document date | 18 |
+| Supplier name | 18 |
+| Subtotal | 16 |
+| VAT amount | 6 |
+| Document total | 14 |
+| Zero-rated amount | 2 |
+| Project name | 14 |
+| Site name | 7 |
+
+18 of 20 classified; the 2 that are not are handwritten and route to manual
+capture with that reason attached. Supplier matched to a seeded record on 13.
+Project matched on all 20 — but that is **configuration, not extraction**: the
+batch was created against one project and every document inherits it.
+
+**Line items, validated field by field** against the manual transcription,
+because arithmetic corroboration proves the figures agree with each other and
+nothing else:
+
+| Field | Correct | Incorrect | Withheld |
+|---|---|---|---|
+| Description | 31 | 2 | 0 |
+| Product code | 26 | 3 | 4 |
+| Quantity | 32 | 1 | 0 |
+| Unit | 23 | 0 | 9 |
+| Unit price | 32 | 1 | 0 |
+| Line total | 33 | 0 | 0 |
+| VAT treatment | 0 | 0 | 33 |
+| Document reference | 32 | 0 | 1 |
+
+The wrong values are OCR reading a letter as a digit, not logic errors.
+
+**The denominator**: **55 item rows across 12 distinct table layouts**, counted
+from the manual transcription by table shape. So **34 of 55**. An earlier report
+said "8 line items" with no denominator and later estimated 24; both are
+superseded. The 33-versus-34 discrepancy in an earlier report was an arithmetic
+slip adding up console output — 34 is right, and none of the 34 come from the
+duplicate upload.
+
+## 7. The scan-to-invoice-to-delivery journey
+
+**20 steps out of 20, in both arrival orders.** Driven through the real
+ingestion service against a disposable staging database.
+
+1. A supplier invoice generated outside the system uploads and is classified.
+2. Its number and total are extracted and corroborated; its material line is
+   extracted; its supplier is matched to an existing record.
+3. **A genuine internal supplier invoice record is created**, with its line
+   items, and **no purchase order is required**.
+4. The original document stays attached to that invoice.
+5. A delivery note uploads and is classified. One with no receiving site is
+   **refused rather than guessed**, and selecting a site is recorded as the
+   manual step it is.
+6. The delivery note is **automatically linked to the invoice, `CONFIRMED` at
+   0.90, on the reference printed on the document**.
+7. Quantities reconcile per material, and a short delivery shows as an
+   outstanding quantity.
+8. With the documents in the reverse order, the same link is made.
+
+The two wrong cross-pairings are left as 0.30 proposals rather than confirmed.
+
+Getting there meant closing a four-layer gap: the matcher requires an explicit
+reference (0.60 against a 0.75 threshold, with every other signal summing to
+0.45); the importer wrote only provenance text into the two fields it reads; the
+cleaned description is cut before the reference, which on the client's own
+invoice sits inside the line text; and the extraction mapping hardcoded
+`"stock_code": None` and dropped unknown keys, so the parser's work never
+reached the pipeline at all.
+
+**One honest limitation**: the client's own twenty documents cannot demonstrate
+this end to end, because there is **no invoice/delivery-note pair among them** —
+the one invoice that cites a delivery note cites one that is not in the batch.
+The journey therefore uses generated documents that mirror the real pattern.
+
+## 8. Historical import readiness
+
+21 uploads, 20 unique documents, **nothing posted**.
+
+| Category | Count |
+|---|---|
+| Requires project or site selection | 9 |
+| Requires supplier confirmation | 5 |
+| Requires financial verification | 3 |
+| Requires manual capture | 2 |
+| Duplicate | 1 |
+| Requires material correction | 1 |
+| Ready for authorised posting | 0 |
+
+**Only 2 of the 20 can create a supplier liability at all**, and both are tax
+invoices. The rest are purchase orders, quotations, pro formas and one delivery
+note, none of which creates a payable — which is what keeps a quotation from
+becoming a second liability beside the invoice that follows it.
+
+Both liability documents currently sit in "requires project or site selection".
+`AI_IMPORT_AUTO_POST_ENABLED` is `false` and no record was posted anywhere.
+
+The per-document list is at
+`C:\Users\junsm\Documents\HMH-Confidential\IMPORT_READINESS_2026-12-02.md`.
+
+## 9. Financial integrity
+
+Findings 19, 20 and 21 fixed this session, all in `docs/FINANCIAL_INTEGRITY_AUDIT.md`:
+
+- **19** — the dashboard's outstanding total ignored credit notes entirely. A
+  R10 000 invoice with a R4 000 credit read as R6 000 on the invoice screen and
+  R10 000 on the dashboard.
+- **20** — a credit note in a payable status subtracted itself twice, reading
+  R4 000 owing where R6 000 was. Found by the third test written for finding 19.
+- **21** — the same two mistakes in `procurement_analytics_service`, so two
+  screens reported one quantity and disagreed.
+
+**Every balance surface audited against every other**: invoice detail, supplier
+account, dashboard, analytics, BOQ reporting, receipt matching, allocations. One
+difference is deliberate and documented so nobody "fixes" it — the supplier
+account nets every credit note because it answers what is owed in total, while
+the invoice-level figures net only *allocated* credit, because an unapportioned
+credit is not set against any particular invoice.
+
+Partial payments and allocated credits cannot be double-counted: they read
+different tables, and tests pin it.
+
+**Cash refunds are not supported.** A supplier credit reduces what is owed; it
+is not a record of money coming back, and whoever reconciles a bank statement
+will not find the receipt side of a refund here. Building one is a feature.
+
+## 10. Security findings and the credential rotation
+
+**Treat the published administrator password as compromised.** It was a string
+literal in three seed scripts, it is in published repository history, and
+`main.py` ran one of those scripts on startup whenever `RUN_STARTUP_SEED=true` —
+resetting the account on every run and printing the value to stdout, which puts
+it in the deploy log. The script's own comment says the flag was meant to be
+"enabled only long enough to seed production once".
+
+Fixed in the code: passwords come from the environment or are generated and
+written to a file opened `0600` whose path is printed instead of its contents; a
+seeder refuses a target that looks live on two independent signals; the refusal
+runs before the app package is imported; an existing account keeps its password
+unless `--reset-password` is passed; and `main.py` declines the startup seed when
+`APP_ENV` is production. 25 tests, two of which read the scripts as text so the
+literal cannot come back unnoticed.
+
+**The remediation needs your authorisation and is not done.** In order:
+
+1. Confirm `RUN_STARTUP_SEED` is unset or `false` on `hmh-backend`. If it is
+   true, turn it off **first** — otherwise the next deploy undoes the rotation.
+2. Change the password through the application, signed in as the owner. Not
+   through a seed script: a seeder also normalises role, active flag and lockout,
+   so it can quietly undo a deliberate account state.
+3. Revoke existing sessions where the platform supports it.
+4. Read the deploy logs for any run that executed the old script — that is the
+   second place the old value lives — and decide whether those logs need
+   restricting or removing.
+5. Review authentication logs for access you do not recognise.
+6. Update `AUDIT_PASSWORD` for the browser suite, which signs in as the same
+   account.
+
+Keep this separate from an ordinary application deployment. Full procedure in
+`hmh-backend/RUNBOOK.md`.
+
+Also outstanding: `/openapi.json` is publicly readable on production. Not a
+vulnerability by itself — it is how the deployed commit was identified — but
+worth a decision.
+
+## 11. Company access
+
+Settled and needing no decision: new accounts are confined by default,
+group-wide access can only be granted by an account that already holds it, an
+account for which no company can be established is created confined and flagged
+for review, and enforcement covers the background worker — a revoked user's
+queued import cannot post.
+
+**Needing your decision**: the list of accounts still at `ALL_COMPANIES`.
+It could not be produced here — the review endpoint is part of this work and was
+not deployed when the check ran, and the local development database was
+unreachable all session. Once deployed: `GET /api/v1/company-access/review`,
+signed in as an office administrator or above. Save the response privately; it
+names real people and does not belong in a pull request.
+`C:\Users\junsm\Documents\HMH-Confidential\COMPANY_ACCESS_REVIEW_2026-12-02.md`
+explains what the review decides and why nothing guessed.
+
+## 12. Production deployment baseline
+
+| | Running | Established by |
+|---|---|---|
+| Frontend (Vercel, `app.hmhgroup.co.za`) | `4232d83` at the time of checking | response headers; served chunks call three routes `main` has and none of the nine that exist only after it |
+| Backend (Render) | `4232d83` at the time of checking | live `/openapi.json` listing **473 paths, an exact set match** against an offline build of `origin/main`, where the two other candidates differ by 9 and 12 routes |
+| Database | **0085**, `Derived:` not read | `startCommand` is `alembic upgrade head && uvicorn`, documented fail-closed, so a serving app implies the deployed commit's head |
+
+Earlier the same day the backend was still on pre-`0083` code while the frontend
+was on `4232d83`, so every invoice-line, reconciliation, credit-note, receipt and
+statement call returned 404. A redeploy closed that window.
+
+**Note that `main` has since advanced** — PR #12 merged — so production is now
+behind `main` rather than level with it, and the next backend deploy will run the
+0086–0088 migrations.
+
+The database revision remains a derivation because nothing deployed reports it.
+This release adds the applied revision and a `migration_in_sync` flag to
+`/health/db`, which makes it a one-line check.
+
+## 13. Migration and the tested rollback
+
+**0085 → 0088**, rehearsed on a disposable database seeded with representative
+rows. Invoice totals, line totals, payment totals, legacy `purchase_order_id`
+links and user roles all unchanged; `credit_note_allocations` created and the two
+new invoice columns added; **0088's back-fill produced an allocation row from an
+existing link**; nobody locked out by 0086; a repeat upgrade a no-op; a downgrade
+to 0085 and back up leaving every invariant where it started.
+
+**PostgreSQL 15 is proven for this database**, not assumed: 0087 and 0088 use
+`UNIQUE … NULLS NOT DISTINCT`, and 0084 uses the same syntax and is already
+applied, so an older server would have failed when 0084 ran.
+
+**The rollback.** An earlier version of the release plan said the previous
+release runs against the 0088 schema unchanged because the schema is additive.
+**That is wrong.** Run the old code against a 0088 database and Alembic cannot
+resolve the revision the database is stamped with — `Can't locate revision
+identified by '0088'` — and because `startCommand` is
+`alembic upgrade head && uvicorn`, **uvicorn never starts.**
+
+The tested path, verified end to end:
+
+1. `alembic stamp 0085` using the **new** code or image. Only it can resolve
+   0088. This touches no tables.
+2. Deploy the previous release. Its release step now sees its own head, no-ops
+   and exits 0 — confirmed.
+3. Leave the 0086–0088 objects in place. Every added column is nullable or
+   carries a default, so inserts that omit them succeed.
+
+**Two consequences the schema does not prevent.** `users.company_scope` defaults
+to `ALL_COMPANIES` at the column level with the narrowing in the new
+`create_user`, so an account created during a rollback window gets group-wide
+access and needs reviewing afterwards. And the old code has no knowledge of
+`credit_note_allocations`, so an invoice part-credited after the upgrade reads at
+its full value — overstating what is owed, which is the safer direction, but a
+figure that moves on rollback is worth knowing.
+
+`alembic downgrade 0085` is **not** the rollback: it drops
+`credit_note_allocations` and destroys every allocation recorded since. Full plan
+in `docs/RELEASE_PLAN_0088.md`.
+
+## 14. CI verification
+
+**The gate ran, failed, was fixed, and now passes.**
+
+Merging PR #12 put `verify.yml` on the default branch, which registered the
+workflow, which ran it — **four runs, all red.** The `SECRET_KEY` in the backend
+job was 25 characters and `config.py` refuses anything under 32, so the job died
+on its first step. The frontend job was green in every run.
+
+Every step in that gate had been run by hand; the workflow itself never had,
+because the API reported zero registered workflows and that was taken as an
+explanation rather than a warning. The one thing not verified was the thing whose
+job is verifying.
+
+Now green: `frontend types and build` 38 s, `migrations and financial suites`
+3 m 53 s. Both Vercel previews pass. A Vercel preview is a deployment, not CI,
+and is not counted as verification here.
+
+## 15. Production OCR
+
+**The production service has no local OCR, and the Docker image passing its own
+tests does not change that.** Render runs the native Python runtime, which has no
+step that can install a system package.
+
+Two ways forward, both prepared and neither applied, with the exact
+configuration in `docs/PRODUCTION_OCR.md`: point the service at
+`hmh-backend/Dockerfile` (which installs tesseract and **fails the build without
+it** — verified: the image builds and reports `local_ocr: True` with the binary
+at `/usr/bin/tesseract`, both at build time and when run), or set
+`ANTHROPIC_API_KEY` in the dashboard. The second is the only option that reads
+the two handwritten documents.
+
+A defect found on the way: `pytesseract` was never declared in
+`requirements.txt`. It was installed on one machine, so extraction worked there
+and would have reported local OCR unavailable anywhere built from the
+repository.
+
+## 16. What needs you
+
+1. **Rotate the administrator password**, following §10 in order — the flag
+   first. Needs your authorisation; not done.
+2. **Decide the production OCR route** — Docker image or vision provider.
+3. **`ANTHROPIC_API_KEY`** is still the only genuine external blocker. Nothing
+   has ever called a live provider.
+4. **Produce the company-access review list** once this is deployed, and decide
+   each account.
+5. **Deploy**, when you choose: backend first, then read `/health/db` and
+   confirm `0088`, then the frontend.
+6. **Merge PR #13**, or not. Claude will not merge it.
+7. **Two items in published history**: the client identifiers that remain in
+   merged commits, and whether to restrict or remove deploy logs that may carry
+   the old password.

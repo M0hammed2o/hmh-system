@@ -141,3 +141,56 @@ def test_a_credit_against_a_paid_invoice_does_not_create_a_negative(db, ctx):
     db.commit()
 
     assert _outstanding(db, ctx) == pytest.approx(7000.00)
+
+
+# ---- The same figure on the procurement analytics screen ---------------------
+#
+# Findings 19 and 20 were two mistakes in dashboard_service. They lived in
+# procurement_analytics_service too, which is a second screen reporting the
+# same number -- found by checking every place that sums invoice totals for a
+# balance rather than by assuming the first one was the only one.
+
+def _analytics_outstanding(db, ctx):
+    from app.services import procurement_analytics_service as analytics
+
+    return analytics.get_dashboard_stats(
+        db, project_id=uuid.UUID(ctx["project"]["id"])
+    )["outstanding_payments"]
+
+
+def test_the_analytics_outstanding_figure_nets_an_allocated_credit(db, ctx):
+    invoice = make_invoice(db, ctx, number="INV-AN-001", total=9000.0)
+    invoice.status = RecordStatus.APPROVED
+    db.flush()
+    credit = make_credit(db, ctx, number="CN-AN-001", total=3000.0)
+    db.commit()
+    credits.allocate_credit(
+        db,
+        credit_note_id=credit.id,
+        allocations=[{"invoice_id": invoice.id, "amount": Decimal("3000.00")}],
+        actor_id=uuid.UUID(ctx["owner"]["id"]),
+    )
+    db.commit()
+
+    assert _analytics_outstanding(db, ctx) == pytest.approx(6000.00)
+
+
+def test_the_analytics_figure_agrees_with_the_dashboard(db, ctx):
+    """
+    The property that matters more than either number: two screens reporting
+    the same quantity must report the same value.
+    """
+    invoice = make_invoice(db, ctx, number="INV-AN-002", total=4000.0)
+    invoice.status = RecordStatus.APPROVED
+    db.flush()
+    credit = make_credit(db, ctx, number="CN-AN-002", total=1500.0)
+    db.commit()
+    credits.allocate_credit(
+        db,
+        credit_note_id=credit.id,
+        allocations=[{"invoice_id": invoice.id, "amount": Decimal("1500.00")}],
+        actor_id=uuid.UUID(ctx["owner"]["id"]),
+    )
+    db.commit()
+
+    assert _analytics_outstanding(db, ctx) == pytest.approx(_outstanding(db, ctx))

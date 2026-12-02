@@ -481,6 +481,13 @@ def _normalise(raw: dict, mode: str, provider: str, model: Optional[str]) -> Doc
         description = entry.get("description")
         payload.line_items.append(ExtractedLineItem(
             description=str(description).strip() if description else None,
+            # The row as printed. The cleaned description is cut at the first
+            # figure with cents, which on the client's own tax invoice falls
+            # before the delivery-note number buried in the line text, so this
+            # is the only place a cross-reference inside a line survives --
+            # and the invoice-to-delivery matcher needs one to propose a link.
+            source_line=(str(entry["source_line"]).strip()
+                         if entry.get("source_line") else None),
             stock_code=(str(entry["stock_code"]).strip() if entry.get("stock_code") else None),
             quantity=float(qty) if qty is not None else None,
             unit=(str(entry["unit"]).strip() if entry.get("unit") else None),
@@ -1141,7 +1148,16 @@ def _extract_regex(file_path: str, raw_text: str) -> DocumentExtractionPayload:
         raw_items = [
             {
                 "description": item.get("description"),
-                "stock_code": None,
+                # These two were hardcoded to None and dropped here, which is
+                # why the pipeline reported no product code on any row even
+                # after the parser started reading them: the parser's work was
+                # being discarded one layer up. `source_line` is the row as
+                # printed, and it carries any cross-reference that sits inside
+                # the line text -- which is where the client's own tax invoice
+                # puts its delivery-note number, and what the
+                # invoice-to-delivery matcher needs to propose a link at all.
+                "stock_code": item.get("stock_code"),
+                "source_line": item.get("source_line"),
                 "quantity": item.get("quantity"),
                 "unit": item.get("unit"),
                 "unit_price": item.get("unit_price"),
@@ -1159,7 +1175,11 @@ def _extract_regex(file_path: str, raw_text: str) -> DocumentExtractionPayload:
         raw_items = [
             {
                 "description": item.get("description"),
-                "stock_code": None,
+                # The template parser reads neither, so these stay None here
+                # rather than being invented -- but they are named, so the two
+                # branches can be compared at a glance.
+                "stock_code": item.get("stock_code"),
+                "source_line": item.get("source_line"),
                 "quantity": item.get("quantity"),
                 "unit": item.get("unit"),
                 "unit_price": item.get("unit_price"),
