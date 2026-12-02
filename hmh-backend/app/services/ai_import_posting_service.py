@@ -320,16 +320,21 @@ def _legacy_note(document: AIImportDocument, payload: DocumentExtractionPayload)
     #
     # The case this exists for is in the client's own batch: a tax invoice
     # whose delivery-note number appears *inside a line description* rather
-    # than in any header field. Nothing is invented here -- these are the
-    # descriptions read off the document, already corroborated by each row's
-    # own arithmetic, written where a matcher can see them.
-    descriptions = [
-        (line.description or "").strip()
-        for line in (payload.line_items or [])
-        if (line.description or "").strip()
-    ]
-    if descriptions:
-        joined = "; ".join(descriptions)[:600]
+    # than in any header field.
+    #
+    # It is the row **as printed**, not the cleaned description. The
+    # description is deliberately cut at the first figure with cents, and on
+    # that invoice the cut falls before the delivery-note number -- so the
+    # cleaned version loses the one thing the matcher needs. Nothing is
+    # invented: this is the text read off the document, on rows already
+    # corroborated by their own arithmetic, written where a matcher can see it.
+    rows = []
+    for line in (payload.line_items or []):
+        text = (getattr(line, "source_line", None) or line.description or "").strip()
+        if text:
+            rows.append(text)
+    if rows:
+        joined = "; ".join(rows)[:900]
         parts.append(f"Material as printed on the document: {joined}")
 
     return " ".join(parts)
