@@ -44,7 +44,7 @@ derived from Payment rows by `payment_service`.
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Iterable, Optional
 
 from sqlalchemy.orm import Session
@@ -158,8 +158,8 @@ def _mentions(haystack_fields: Iterable[Optional[str]], reference: Optional[str]
     """
     Does any of these fields quote this document reference?
 
-    Compared on the punctuation-stripped key, because "DN 89533", "89533" and
-    "dn-89533" are the same number written three ways, and a supplier will
+    Compared on the punctuation-stripped key, because "DN 40258", "40258" and
+    "dn-40258" are the same number written three ways, and a supplier will
     use all three across one month of paperwork.
     """
     key = _ref_key(reference)
@@ -848,6 +848,11 @@ def convert_quantity(
     two units are not the same dimension. An incomparable pair returns None
     rather than a number — a converted figure nobody can justify is worse
     than no figure, because it will be believed.
+
+    None is also returned when the conversion is valid but the result does
+    not survive three decimal places, which used to yield 0.000. On a
+    delivery line that reads as "nothing arrived", a different claim from
+    "this cannot be shown at this scale".
     """
     if quantity is None:
         return None, "no quantity"
@@ -863,7 +868,22 @@ def convert_quantity(
     src = _UNIT_FACTORS.get(source)
     dst = _UNIT_FACTORS.get(target)
     if src and dst and src[0] == dst[0]:
-        value = (Decimal(str(quantity)) * src[1] / dst[1]).quantize(Decimal("0.001"))
+        exact = Decimal(str(quantity)) * src[1] / dst[1]
+        # ROUND_HALF_UP, not Decimal's half-even default. A quantity that
+        # rounds to an even digit instead of up is a cent of value on the
+        # line that prices it.
+        value = exact.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+        if value == 0 and exact != 0:
+            # The conversion is real but the result does not survive three
+            # decimal places -- 1 g expressed in tonnes is 0.000001. Returning
+            # 0.000 reads as "nothing arrived", which on a delivery line is a
+            # different claim from "this unit pair cannot be shown at this
+            # scale". No material in this system hits it; a figure that means
+            # the wrong thing still should not be returned.
+            return None, (
+                f"{quantity} {source} is {exact} {target}, which is too small to "
+                f"express at this scale"
+            )
         return float(value), f"converted {source} to {target}"
     return None, f"{source} and {target} are not comparable"
 
@@ -1511,7 +1531,10 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
                 "item_id": str(item_id) if item_id else None,
                 "invoiced_quantity": 0.0, "delivered_quantity": 0.0,
                 "reconciled_quantity": 0.0, "returned_quantity": 0.0,
-                "invoiced_value": 0.0, "delivered_lines": 0, "invoiced_lines": 0,
+                # Decimal, not float: this is money, and the figure is
+                # compared against a supplier's own statement.
+                "invoiced_value": Decimal("0"), "delivered_lines": 0,
+                "invoiced_lines": 0,
                 "suppliers": set(),
             }
         return buckets[full]
@@ -1531,7 +1554,10 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
             item.description, item.unit, item.item_id,
         )
         quantity = float(item.quantity) if item.quantity is not None else 0.0
-        value = float(item.line_total_excl_vat) if item.line_total_excl_vat is not None else 0.0
+        value = (
+            Decimal(str(item.line_total_excl_vat))
+            if item.line_total_excl_vat is not None else Decimal("0")
+        )
         if invoice.document_kind == "CREDIT_NOTE":
             # A credit note line is material going back. It reduces what was
             # bought on both counts: the quantity owed to us and the value.
@@ -1576,7 +1602,9 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
             "delivered_quantity": delivered,
             "reconciled_quantity": reconciled,
             "returned_quantity": round(row["returned_quantity"], 3),
-            "invoiced_value": round(row["invoiced_value"], 2),
+            "invoiced_value": float(
+                row["invoiced_value"].quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ),
             # What we have paid for and not received.
             "outstanding_delivery_quantity": round(max(0.0, invoiced - delivered), 3),
             # What we have received and not been billed for. A real exposure:
@@ -1590,10 +1618,18 @@ def material_position(db: Session, project_id: uuid.UUID) -> dict:
             # negative is material held that has not been billed yet. Zero
             # when there is nothing to price it from — never a guess, because
             # a variance figure with no price behind it would be believed.
-            "financial_variance": round(
-                (row["invoiced_value"] / invoiced * (invoiced - delivered))
-                if invoiced > 0 and row["invoiced_value"] else 0.0, 2,
-            ),
+            # Decimal throughout, including the quantities used to pro-rate
+            # it: mixing a Decimal value with a float quantity raises, and
+            # dividing in float reintroduces the drift the Decimal
+            # accumulator above exists to remove. The quantities are exact
+            # three-decimal figures, so Decimal(str(...)) loses nothing.
+            "financial_variance": float(
+                (
+                    row["invoiced_value"]
+                    / Decimal(str(invoiced))
+                    * (Decimal(str(invoiced)) - Decimal(str(delivered)))
+                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            ) if invoiced > 0 and row["invoiced_value"] else 0.0,
             "supplier_names": sorted(
                 supplier_names.get(s) or s for s in row["suppliers"]
             ),

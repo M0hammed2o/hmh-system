@@ -1110,12 +1110,12 @@ def test_statement_reconciliation_creates_no_liability(db, ctx):
     A statement lists invoices that are already recorded; posting it would
     create a second liability for every line.
     """
-    make_invoice(db, ctx, number="85956", total=4512.30)
+    make_invoice(db, ctx, number="40156", total=4512.30)
     before = db.query(Invoice).count()
     result = supplier_statement_service.reconcile(
         db, uuid.UUID(ctx["supplier"]["id"]),
-        [{"reference": "INV 85956", "amount": 4512.30},
-         {"reference": "86012", "amount": 1208.00}],
+        [{"reference": "INV 40156", "amount": 4512.30},
+         {"reference": "40157", "amount": 1208.00}],
         project_id=uuid.UUID(ctx["project"]["id"]),
     )
     assert db.query(Invoice).count() == before
@@ -1125,11 +1125,11 @@ def test_statement_reconciliation_creates_no_liability(db, ctx):
 
 
 def test_statement_matches_references_the_way_a_person_does(db, ctx):
-    """"INV 85956", "inv-85956" and "85956" are one document to everybody
+    """"INV 40156", "inv-40156" and "40156" are one document to everybody
     except a string comparison, and a statement prints whichever form the
     supplier's own system uses."""
-    make_invoice(db, ctx, number="85956", total=100.0)
-    for reference in ("INV 85956", "inv-85956", "Invoice No. 85956", "85956"):
+    make_invoice(db, ctx, number="40156", total=100.0)
+    for reference in ("INV 40156", "inv-40156", "Invoice No. 40156", "40156"):
         result = supplier_statement_service.reconcile(
             db, uuid.UUID(ctx["supplier"]["id"]),
             [{"reference": reference, "amount": 100.0}],
@@ -1218,7 +1218,7 @@ def test_statement_ageing_rows_are_not_read_as_invoices(db, ctx):
             self.description, self.line_total = description, line_total
 
     payload = _Payload([
-        _L("Tax Invoice 85956", 4512.30),
+        _L("Tax Invoice 40156", 4512.30),
         _L("Current", 4512.30),
         _L("30 Days", 0.0),
         _L("120 Days", 0.0),
@@ -1226,7 +1226,7 @@ def test_statement_ageing_rows_are_not_read_as_invoices(db, ctx):
         _L("Balance brought forward", 0.0),
     ])
     rows = supplier_statement_service.statement_lines_from_payload(payload)
-    assert [r["reference"] for r in rows] == ["Tax Invoice 85956"]
+    assert [r["reference"] for r in rows] == ["Tax Invoice 40156"]
 
 
 def test_statement_with_no_lines_is_refused(db, ctx):
@@ -1259,7 +1259,7 @@ def test_a_statement_is_classified_before_the_invoices_it_lists():
         "ACME BUILDING SUPPLIES\n"
         "STATEMENT OF ACCOUNT\n"
         "Date: 31 October 2026\n"
-        "Tax Invoice 85956      12 Oct      4 512.30\n"
+        "Tax Invoice 40156      12 Oct      4 512.30\n"
         "Current   30 Days   60 Days   90 Days\n"
     )
     doc_type, confidence = _classify_from_text(statement)
@@ -1365,11 +1365,11 @@ def test_capturing_an_external_invoice_searches_for_its_delivery_note(client, db
     The matching happens on capture, not on a screen the user has to find
     afterwards.
     """
-    make_delivery(db, ctx, reference="89533", days_ago=1, lines=[("32MPa concrete", 6)])
+    make_delivery(db, ctx, reference="40258", days_ago=1, lines=[("32MPa concrete", 6)])
     response = client.post(
         f"{API}/projects/{ctx['project']['id']}/procurement/external-invoices",
-        json={"supplier_id": ctx["supplier"]["id"], "invoice_number": "85956",
-              "total_amount": 5000.0, "notes": "Ref delivery note 89533"},
+        json={"supplier_id": ctx["supplier"]["id"], "invoice_number": "40156",
+              "total_amount": 5000.0, "notes": "Ref delivery note 40258"},
         headers=ctx["headers"]["owner"],
     )
     assert response.status_code == 201, response.text

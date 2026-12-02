@@ -223,6 +223,26 @@ def compute_line(
                 out.line_total_incl_vat = out.line_total_excl_vat
                 out.derived.append("line_total_incl_vat")
     else:
+        # A line printed VAT-inclusive with its VAT stated, and no exclusive
+        # figure. Common on a till slip and on the smaller merchants' invoices,
+        # where the exclusive column simply is not printed.
+        #
+        # Without this the exclusive total stayed None while the inclusive one
+        # was right, so `subtotal_excl_vat` understated the invoice by the
+        # whole of that line while `total_incl_vat` was correct -- which makes
+        # the two headline figures disagree by an amount no VAT rate explains.
+        # Deriving it is subtraction, not an estimate: incl minus vat is excl
+        # by definition, and both figures came off the document.
+        if (
+            out.line_total_excl_vat is None
+            and out.line_total_incl_vat is not None
+            and out.vat_amount is not None
+        ):
+            out.line_total_excl_vat = _q(
+                out.line_total_incl_vat - out.vat_amount, MONEY,
+            )
+            out.derived.append("line_total_excl_vat")
+
         if out.vat_rate is None and out.vat_amount is None:
             fallback = _dec(default_vat_rate)
             if fallback is not None:
