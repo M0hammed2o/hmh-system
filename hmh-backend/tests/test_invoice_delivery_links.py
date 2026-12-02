@@ -622,3 +622,96 @@ def test_unknown_ids_are_not_found(client, db, ctx):
     assert post(client, ctx, f"/links/{ghost}/confirm").status_code == 404
     assert client.put(f"{API}/links/{ghost}/allocations", json={"allocations": []},
                       headers=ctx["headers"]["owner"]).status_code == 404
+
+
+# ---- The cross-reference that was extracted and then thrown away -------------
+#
+# An explicit cross-reference scores 0.60 against a 0.75 proposal threshold, and
+# every other signal together comes to 0.45 -- so without a reference **no pair
+# can ever be proposed**. The matcher looks for it in `invoice.notes` and
+# `delivery.comments`, and the document importer was writing provenance text
+# into both and nothing else. So the reference was read off the document, stored
+# on the import record, and then not carried to the one field that would have
+# used it.
+#
+# The case this is for is in the client's own batch: a tax invoice whose
+# delivery-note number appears inside a line description rather than in any
+# header field.
+
+def test_an_invoice_quoting_a_delivery_note_in_its_material_text_is_matched(db, ctx):
+    """
+    The end that matters: once the material text is on the invoice, the
+    existing explicit-reference signal finds the delivery note by itself.
+    """
+    invoice = make_invoice(
+        db, ctx, number="INV-XREF-1", total=429.84,
+        notes=("Imported from scanned document 'inv.pdf' via AI Document Import. "
+               "Material as printed on the document: "
+               "Lintel SmBlock 140 x 70mm 1.200mm d/n 77041"),
+    )
+    delivery = make_delivery(db, ctx, reference="77041", days_ago=1,
+                             lines=[("Lintel SmBlock 140 x 70mm", 6)])
+    db.commit()
+
+    score = svc.score_pair(db, invoice, delivery)
+    assert score.explicit is True, score
+    names = {s.name for s in score.signals}
+    assert "explicit_reference" in names, names
+    assert score.total >= 0.75, (
+        f"score {score.total} is below the proposal threshold: {score}"
+    )
+
+    proposals = svc.propose_for_invoice(db, invoice.id)
+    assert any(p.delivery_id == delivery.id for p in proposals), proposals
+
+
+def test_the_importer_writes_the_material_text_where_the_matcher_reads_it(db, ctx):
+    """
+    The note the importer writes has to carry the descriptions, or the test
+    above is testing a string nothing produces.
+    """
+    from app.services.ai_import_posting_service import _legacy_note
+
+    class _Doc:
+        file_name = "invoice.pdf"
+        is_legacy = False
+        authorised_by = None
+
+    class _Line:
+        def __init__(self, description):
+            self.description = description
+
+    class _Payload:
+        model = None
+        provider = "regex"
+        extraction_mode = "regex"
+        line_items = [_Line("Lintel SmBlock 140 x 70mm 1.200mm d/n 77041")]
+
+        def value(self, key):
+            return {"document_number": "INV-XREF-1"}.get(key)
+
+    note = _legacy_note(_Doc(), _Payload())
+    assert "Material as printed on the document" in note
+    assert "d/n 77041" in note, note
+
+
+def test_a_document_with_no_material_lines_still_gets_a_clean_note(db, ctx):
+    from app.services.ai_import_posting_service import _legacy_note
+
+    class _Doc:
+        file_name = "invoice.pdf"
+        is_legacy = False
+        authorised_by = None
+
+    class _Payload:
+        model = None
+        provider = "regex"
+        extraction_mode = "regex"
+        line_items = []
+
+        def value(self, key):
+            return None
+
+    note = _legacy_note(_Doc(), _Payload())
+    assert "Material as printed" not in note
+    assert note.startswith("Imported from scanned document")

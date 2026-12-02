@@ -281,6 +281,71 @@ behaved correctly already, which is worth recording because it bounds the
 defect rather than overstating it.
 
 
+### 21. IMPORTANT — the same two mistakes, in a second place
+
+Findings 19 and 20 were in `dashboard_service`. Checking **every** place that
+sums invoice totals for a balance, rather than assuming the first one found was
+the only one, turned up `procurement_analytics_service.get_dashboard_stats`
+doing exactly the same two things: filtering on status alone, so an allocated
+credit did not reduce the figure and a credit note in a payable status would
+have subtracted itself twice.
+
+That matters more than the first instance, because two screens were reporting
+the same quantity and disagreeing with each other. Fixed the same way, and one
+of the two new tests asserts the property that actually matters — the analytics
+figure and the dashboard figure are equal — rather than asserting each against
+a number written into the test.
+
+### The surfaces, checked against each other
+
+Every place that answers "what is still owed", and what each one does about
+credits:
+
+| Surface | How credits are handled | Verdict |
+|---|---|---|
+| Invoice detail (`outstanding_on_invoice`) | subtracts credit allocated to that invoice | correct, and the authority the others are measured against |
+| Supplier account (`/suppliers/{id}` totals) | sums all invoice totals, and a credit note is stored negative, so it nets | correct |
+| Operations dashboard | excludes credit notes, subtracts allocated credit | **fixed** (findings 19, 20) |
+| Procurement analytics | the same | **fixed** (finding 21) |
+| BOQ reporting (`boq_financial_service`) | credit notes identified by `document_kind`, tracked separately and netted | correct, and it was already explicit about it |
+| Receipt matching | subtracts credited amount before deciding what a receipt settles | correct (finding 13) |
+| Credit note allocations | the record the others read | — |
+
+**One difference that is not a defect, and is worth writing down so nobody
+"fixes" it.** The supplier account nets *every* credit note, allocated or not,
+because it answers "what do we owe this supplier in total" — and an
+unapportioned credit genuinely reduces that. The dashboard and the analytics
+screen net only *allocated* credit, because they answer "what is outstanding on
+these invoices", and an unapportioned credit is not set against any particular
+invoice. So an unallocated credit moves the supplier account and not the
+invoice-level figures. Two different questions, two consistent answers.
+
+### Partial payments and credits are not counted twice
+
+Verified by test: an invoice's outstanding balance subtracts payments
+(`payment_service._recalculate_invoice_status` owns the payment side) and
+allocated credits (`credit_note_service.credited_on_invoice` owns the credit
+side), and the two read different tables — `payments` and
+`credit_note_allocations`. There is no path by which one amount reaches both.
+A fully credited invoice needs no payment, and a part-paid invoice with a
+credit against it reports the remainder once.
+
+### Cash refunds are not supported, and this is not a claim that they are
+
+There is **no refund workflow in this system.** `grep` for refund across
+`app/` returns one mention, in a comment. A supplier refund — money coming
+back — cannot be recorded as a financial transaction today.
+
+What exists instead is the supplier-account credit: an unapportioned credit
+note sits on the supplier's account and reduces what is owed to them. That is
+the correct accounting treatment for the common case, where a credit is set
+against future purchases. It is **not** a record of cash received back, and
+anyone reconciling a bank statement against this system will not find the
+receipt side of a refund in it.
+
+Building one is a feature, not a fix, and it is deliberately not in this
+release.
+
 ## Recorded, not fixed
 
 ### 13. RESOLVED (2026-12-02, migration 0088) — a credit note could exceed

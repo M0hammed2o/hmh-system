@@ -95,6 +95,80 @@ change that makes the common case work at no per-document cost. Option B second,
 for the documents local OCR withholds — and the pipeline already routes those to
 review with the reason attached, so nothing is lost by waiting.
 
+## Stated plainly: production has no local OCR today
+
+The Docker image builds and reports `local_ocr: True` with the binary at
+`/usr/bin/tesseract`, verified both at build time and by running the image.
+**That says nothing about the production service.** Render is running the
+native Python runtime from `render.yaml`, which has no step that can install a
+system package, so the live backend has no tesseract and will not have one
+until either the runtime changes or a vision provider is configured. An image
+passing its own test is not a deployed capability.
+
+## The exact configuration, both ways
+
+### Docker-based OCR
+
+Replace the `hmh-backend` service block in `render.yaml` with this. Nothing
+else in the file changes:
+
+```yaml
+  - type: web
+    name: hmh-backend
+    runtime: docker
+    dockerfilePath: ./hmh-backend/Dockerfile
+    dockerContext: ./hmh-backend
+    # Fail-closed release: a migration failure must abort the deploy rather
+    # than leave the application serving against a stale schema.
+    startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
+    rootDir: hmh-backend
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: TESSERACT_CMD
+        value: /usr/bin/tesseract
+      - key: OCR_PROVIDER
+        value: local
+```
+
+`PYTHON_VERSION` goes away — the image pins 3.11 itself. `TESSERACT_CMD` is
+already set inside the image; repeating it in the service makes the dependency
+visible to whoever reads the service configuration instead of only to whoever
+reads the Dockerfile.
+
+First deploy after the switch: read `GET /api/v1/ai-import/service-status` and
+confirm it reports local OCR available. That endpoint exists precisely so this
+is one request rather than an inference.
+
+### AI vision provider
+
+No file changes. In the Render dashboard on `hmh-backend`:
+
+| Key | Value |
+|---|---|
+| `ANTHROPIC_API_KEY` | the key (`sync: false` already declared) |
+| `ANTHROPIC_WORKSPACE_ID` | **only** if the key is organisation-scoped |
+
+A workspace-scoped key carries its workspace and needs nothing else; an
+organisation-scoped key is refused with HTTP 400 "not scoped to a workspace"
+unless every request names one. `OCR_PROVIDER` governs the outbound engine
+independently: `disabled` suppresses the cloud call and leaves local OCR
+available, `none` turns OCR off entirely.
+
+This is the only option that reads the two handwritten documents. It costs per
+document, and document images leave the infrastructure.
+
+### Document security under either option
+
+Attachments go to Supabase private storage, and the configuration **fails
+closed**: production refuses to start without `SUPABASE_URL` and
+`SUPABASE_SERVICE_KEY` rather than silently writing evidence to a container
+disk that disappears on redeploy. Signed URLs are short-lived (120 seconds in
+the import path). A staged temporary copy is created with `mkstemp`, so it is
+owned by the process with no world access and no predictable name, and the
+caller deletes it — evidence can be commercially sensitive and must not sit in
+a shared temp path.
+
 ## Resource envelope, measured rather than guessed
 
 Rasterisation is the memory cost, and it is bounded on purpose:

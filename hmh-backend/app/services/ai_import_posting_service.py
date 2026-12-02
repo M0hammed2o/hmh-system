@@ -306,6 +306,32 @@ def _legacy_note(document: AIImportDocument, payload: DocumentExtractionPayload)
         parts.append(f"Original document number: {doc_number}.")
     if payload.model:
         parts.append(f"Extracted by {payload.provider}/{payload.model} ({payload.extraction_mode} mode).")
+
+    # The material text, because the matcher reads this field and the
+    # cross-reference is routinely inside it.
+    #
+    # invoice_delivery_link_service scores an explicit cross-reference at 0.60
+    # against a 0.75 threshold -- and every other signal together comes to
+    # 0.45, so **without a reference no pair can ever be proposed**. On the
+    # delivery side it looks in `comments`; on the invoice side in `notes`.
+    # Both were getting provenance text and nothing else, so the reference was
+    # extracted, stored on the import document, and then not carried to the one
+    # place that would have used it.
+    #
+    # The case this exists for is in the client's own batch: a tax invoice
+    # whose delivery-note number appears *inside a line description* rather
+    # than in any header field. Nothing is invented here -- these are the
+    # descriptions read off the document, already corroborated by each row's
+    # own arithmetic, written where a matcher can see them.
+    descriptions = [
+        (line.description or "").strip()
+        for line in (payload.line_items or [])
+        if (line.description or "").strip()
+    ]
+    if descriptions:
+        joined = "; ".join(descriptions)[:600]
+        parts.append(f"Material as printed on the document: {joined}")
+
     return " ".join(parts)
 
 
