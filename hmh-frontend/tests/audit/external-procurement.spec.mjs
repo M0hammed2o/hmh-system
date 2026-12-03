@@ -89,8 +89,15 @@ test("an explicit cross-reference links itself and a resemblance does not",
     // 40157 quotes nothing. Same supplier, same site, invoiced the day after
     // a delivery — a real candidate on circumstance alone, which must be
     // proposed for a decision rather than confirmed.
+    // Wait for the queue to render at all before asking about one card in it.
+    // The rematch returns, then the component fetches the proposals, and that
+    // second request can land after `networkidle` has already settled -- so
+    // asserting straight away tests the fetch rather than the matcher. The
+    // assertion itself is unchanged: this card, specifically, must be there.
+    await expect(page.locator("article").first()).toBeVisible({ timeout: 30_000 });
+
     const proposal = page.locator("article", { hasText: "40157" }).first();
-    await expect(proposal).toBeVisible();
+    await expect(proposal).toBeVisible({ timeout: 30_000 });
     await expect(proposal.getByRole("button", { name: /^Confirm match/ })).toBeVisible();
     await expect(proposal.getByRole("button", { name: /^Reject match/ })).toBeVisible();
 

@@ -19,6 +19,11 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _DEV_LIKE_ENVS = {"development", "dev", "test", "testing", "local"}
 
+# The development signing secret, named once so the field default and the
+# production check below cannot drift apart. It is 59 characters, which is why
+# a length check alone never caught a deploy that left it in place.
+_DEV_SECRET_KEY_DEFAULT = "dev_secret_change_before_production_minimum_64_chars_long!!"
+
 
 def _is_development_like(app_env: str) -> bool:
     return app_env.strip().lower() in _DEV_LIKE_ENVS
@@ -35,7 +40,7 @@ class Settings(BaseSettings):
     # Application
     APP_ENV: str = "development"
     DEBUG: bool = False
-    SECRET_KEY: str = "dev_secret_change_before_production_minimum_64_chars_long!!"
+    SECRET_KEY: str = _DEV_SECRET_KEY_DEFAULT
 
     # Database
     DATABASE_URL: str = "postgresql://postgres:password@localhost:5432/hmh_system"
@@ -158,7 +163,18 @@ class Settings(BaseSettings):
     FRONTEND_BASE_URL: str = ""
 
     # Rate limiting
+    #
+    # RATE_LIMIT_PER_MINUTE is NOT IMPLEMENTED. There is no general per-request
+    # limiter; only /auth/login, /auth/refresh and the OCR endpoints are
+    # limited. It is left declared so that a deployment already setting it does
+    # not fail to start, but setting it has no effect. Do not add it to a new
+    # environment expecting it to do something.
     RATE_LIMIT_PER_MINUTE: int = 100
+    # Applies to /auth/login and /auth/refresh together, per IP, per minute.
+    # The sign-in flow uses both, so one person signing in costs two. Behind a
+    # single NATed office address this is a whole-company budget, not a
+    # per-person one: at 10 it runs out after about five people in the same
+    # minute, and each of them is refused with a 429.
     AUTH_RATE_LIMIT_PER_MINUTE: int = 10
 
     # WhatsApp Cloud API
@@ -343,6 +359,65 @@ class Settings(BaseSettings):
         if len(v) < 32:
             raise ValueError("SECRET_KEY must be at least 32 characters")
         return v
+
+    @model_validator(mode="after")
+    def validate_production_secret_key(self) -> "Settings":
+        """
+        Production must not sign tokens with a secret anybody can read.
+
+        The length check above is not enough on its own, and that is the whole
+        point of this one: the development default is 59 characters, so it
+        passes a 32-character minimum comfortably. A deploy that simply never
+        set SECRET_KEY would therefore boot in production and sign every access
+        and refresh token with a value printed in this repository -- which means
+        anyone could mint a token for any user, including an owner.
+
+        Nothing caught that. It is checked here rather than at the call site
+        because configuration is the only place that sees the value, and it
+        fails the boot rather than warning: a service that cannot be trusted to
+        authenticate should not start.
+
+        Development, test and staging are exempt so the defaults stay
+        convenient, and CI sets APP_ENV=test deliberately.
+        """
+        if _is_development_like(self.APP_ENV):
+            return self
+
+        secret = self.SECRET_KEY.strip()
+        lowered = secret.lower()
+
+        # The committed default, and the shapes a placeholder takes. Matching on
+        # substrings as well as the exact value because the realistic mistake is
+        # editing the default rather than replacing it.
+        giveaways = (
+            "dev_secret",
+            "change_before_production",
+            "changeme",
+            "change-me",
+            "not-a-real-secret",
+            "not_a_real_secret",
+            "placeholder",
+            "your-secret",
+            "secret-key-here",
+        )
+        if secret == _DEV_SECRET_KEY_DEFAULT or any(g in lowered for g in giveaways):
+            raise ValueError(
+                "SECRET_KEY is still a development placeholder. Outside "
+                "development it signs every access and refresh token, so a "
+                "value published in the repository would let anyone mint a "
+                "token for any user. Set SECRET_KEY to a long random string "
+                "(for example `python -c \"import secrets; "
+                "print(secrets.token_urlsafe(64))\"`). Rotating it signs out "
+                "every current session, which is expected."
+            )
+
+        # A single repeated character passes a length check and is not a secret.
+        if len(set(secret)) < 8:
+            raise ValueError(
+                "SECRET_KEY has too little variety to be a real secret. Use a "
+                "long random string."
+            )
+        return self
 
 
 @lru_cache

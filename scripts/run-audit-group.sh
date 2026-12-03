@@ -28,6 +28,13 @@
 #     through npx, makes the two copies disagree ("Playwright Test did not
 #     expect test.beforeEach() to be called here", then "No tests found") and
 #     nothing runs while the command still looks busy.
+#   * AUTH_RATE_LIMIT_PER_MINUTE is raised for the throwaway stack. At the
+#     product default of 10 per IP per minute, a group's own sign-ins
+#     exhaust it and cases fail on the login screen, looking for all the
+#     world like defects in the feature under test.
+#   * DEBUG is forced off. The repo's own hmh-backend/.env sets it true, and
+#     SQLAlchemy echo then stalls the event loop badly enough to drop
+#     connections -- which surfaces as a login that never returns.
 #   * The frontend is rebuilt with VITE_API_BASE_URL pointing at the local
 #     backend. A build without it points dist at the production API, and
 #     `vite preview` serves dist -- so a later verification build silently
@@ -50,8 +57,8 @@ set -u
 
 GROUP="${1:-}"
 case "$GROUP" in
-  procurement|fuel|vehicle|full) ;;
-  *) echo "usage: $0 procurement|fuel|vehicle|full" >&2; exit 2;;
+  procurement|mr-email|fuel|vehicle|full) ;;
+  *) echo "usage: $0 procurement|mr-email|fuel|vehicle|full" >&2; exit 2;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -75,6 +82,28 @@ fi
 
 export DATABASE_URL="postgresql+psycopg2://${PGUSER_AUDIT}:${PGPASS_AUDIT}@localhost:${PGPORT_AUDIT}/${DB}"
 export APP_ENV=development
+# hmh-backend/.env carries DEBUG=true for local work, and pydantic loads it
+# because this script runs uvicorn from that directory. DEBUG turns on
+# SQLAlchemy echo, which writes every statement to stdout synchronously from
+# inside the event loop -- 13.7MB in a five-minute run, measured. Under four
+# Playwright workers that stalls uvicorn enough to drop connections, and a
+# dropped login looks exactly like a failing spec: `waitForURL` times out
+# after thirty seconds with no clue why. Environment beats .env, so override
+# it here and let the suite measure the application instead of the logger.
+export DEBUG=false
+# The login rate limiter is 10 /auth/login + /auth/refresh calls per IP per
+# minute, and every spec signs in per case while the sign-in flow calls both
+# endpoints -- so a 36-case group spends about 72 of them in five minutes and
+# runs out repeatedly. The refused cases then sit on the login screen until
+# `waitForURL` gives up after thirty seconds, which reads as a failure of
+# whatever that case was testing. Three consecutive runs failed three
+# different sets of cases this way before the cause was found.
+#
+# This raises the limit for the throwaway stack only. It does not weaken the
+# product default, which stays at 10 in app/core/config.py, and the limiter
+# is still running here -- a spec that somehow sent thousands would still be
+# refused.
+export AUTH_RATE_LIMIT_PER_MINUTE=1000
 export AI_IMPORT_ENABLED=true
 export AI_IMPORT_AUTO_POST_ENABLED=false
 export SECRET_KEY="${SECRET_KEY:-audit-only-not-a-real-secret-000000000000}"
@@ -118,6 +147,16 @@ case "$GROUP" in
     (cd "$BACKEND" && python scripts/seed_external_procurement_audit.py >/dev/null 2>&1)
     (cd "$BACKEND" && python scripts/seed_mixed_batch_demo.py >/dev/null 2>&1)
     SPECS="tests/audit/external-procurement.spec.mjs tests/audit/money-position.spec.mjs tests/audit/batch-review.spec.mjs tests/audit/pending-charges.spec.mjs"
+    ;;
+  mr-email)
+    # Its own group, not folded into `procurement`, for the reason at the top
+    # of this file: the procurement group seeds the mixed batch and the
+    # external-procurement fixture, and this spec needs an approved material
+    # request with no email log -- MR-DEMO-001 -- which is the state that parks
+    # a request on step 3. Sharing a database would have one fixture undo the
+    # other.
+    (cd "$BACKEND" && python scripts/seed_procurement_demo.py >/dev/null 2>&1)
+    SPECS="tests/audit/skip-supplier-email.spec.mjs"
     ;;
   fuel)
     (cd "$BACKEND" && python scripts/seed_fuel_storage_audit.py >/dev/null 2>&1)

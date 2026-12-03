@@ -11,6 +11,8 @@ from collections import defaultdict, deque
 
 from fastapi import HTTPException, Request, status
 
+from app.core.config import settings
+
 
 class _SlidingWindow:
     def __init__(self, max_calls: int, window_seconds: int):
@@ -33,8 +35,18 @@ class _SlidingWindow:
         dq.append(now)
 
 
-# 10 login/refresh attempts per IP per 60 s — brute-force protection
-_login_window = _SlidingWindow(max_calls=10, window_seconds=60)
+# Login/refresh attempts per IP per 60 s — brute-force protection.
+#
+# This used to be a hardcoded 10 while settings.AUTH_RATE_LIMIT_PER_MINUTE sat
+# beside it, declared and read by nothing. Setting that variable in the Render
+# dashboard therefore did exactly nothing, which is the worst kind of
+# configuration: it looks applied. The default below is the same 10, so no
+# deployment changes behaviour by this edit alone -- it only becomes tunable.
+#
+# Read once at import, so a change needs a restart.
+_login_window = _SlidingWindow(
+    max_calls=settings.AUTH_RATE_LIMIT_PER_MINUTE, window_seconds=60
+)
 
 # 20 OCR/vision calls per IP per 60 s — expensive AI-API calls
 _ocr_window = _SlidingWindow(max_calls=20, window_seconds=60)

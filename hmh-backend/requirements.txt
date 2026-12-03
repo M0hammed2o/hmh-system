@@ -24,6 +24,12 @@ python-multipart==0.0.20  # form data / file uploads
 # Utilities
 python-dotenv==1.0.1
 httpx==0.28.1             # test client and outbound HTTP
+# Declared because tests/test_deployment_readiness.py parses render.yaml to
+# assert the deployment configuration cannot drift back to the shape that
+# caused the 2026-12-03 outage. It was already installed as a transitive
+# dependency, so this adds nothing to the image -- but a guard that depends on
+# somebody else's dependency is a guard that can disappear without a trace.
+PyYAML>=6.0
 
 # Development
 pytest==8.3.4

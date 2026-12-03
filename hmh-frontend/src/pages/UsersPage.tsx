@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, UserX, Pencil, ShieldOff, Copy, Check, FolderOpen, X as XIcon } from "lucide-react";
 import { usersApi, type User, type UserCreate, type UserRole, type UserProjectAccess, SITE_REQUIRING_ROLES } from "@/api/users";
 import { projectsApi, type Project } from "@/api/projects";
+import { companyAccessApi, type CompanyAccessReview } from "@/api/companyAccess";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -541,6 +542,111 @@ function EditUserModal({ user, onClose, onSaved, projects }: EditModalProps) {
   );
 }
 
+/**
+ * The company-access migration review.
+ *
+ * Migration 0086 gave the system a company boundary and narrowed every account
+ * whose companies followed from its existing project assignments. It
+ * deliberately guessed at nothing else — inventing a company for an account is
+ * what makes an access-control migration dangerous. In production it narrowed
+ * **no** accounts and left nine reaching every company.
+ *
+ * This is that list, and it is **read-only on purpose.** The backend's
+ * `PUT /users/{id}/company-access` replaces a user's grants in full; narrowing
+ * an account decides who may see which client's figures, so it belongs to a
+ * deliberate authorised action and not to something reachable by accident from
+ * a review screen.
+ *
+ * Collapsed by default, and absent entirely when there is nothing to review.
+ */
+function CompanyAccessReviewPanel() {
+  const [review, setReview] = useState<CompanyAccessReview | null>(null);
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    companyAccessApi.review()
+      .then(setReview)
+      // A 403 for a role without permission, or a 404 before the backend
+      // carrying this endpoint is deployed, are both "nothing to show here"
+      // rather than something to shout about on the users page.
+      .catch(() => setFailed(true));
+  }, []);
+
+  if (failed || !review || review.unresolved_users.length === 0) return null;
+
+  const count = review.unresolved_users.length;
+
+  return (
+    <div className="bg-card border border-amber-500/30 rounded-xl overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setOpen(o => !o)}
+        className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left hover:bg-muted/30"
+        aria-expanded={open}
+        aria-label={`Company access review, ${count} accounts to review`}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <ShieldOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="text-sm font-medium truncate">
+            {count} account{count !== 1 ? "s" : ""} reach every company
+          </span>
+        </div>
+        <span className="text-xs text-muted-foreground shrink-0">
+          {open ? "Hide" : "Review"}
+        </span>
+      </button>
+
+      {open && (
+        <div className="border-t border-border px-4 py-3 space-y-3">
+          <p className="text-xs text-muted-foreground">{review.note}</p>
+
+          {review.projects_without_company > 0 && (
+            <p className="text-xs">
+              <span className="font-medium">
+                {review.projects_without_company} project
+                {review.projects_without_company !== 1 ? "s have" : " has"} no company recorded.
+              </span>{" "}
+              <span className="text-muted-foreground">
+                Setting a project&apos;s company resolves everyone assigned to it at
+                once, so that is usually the cheaper end to fix.
+              </span>
+            </p>
+          )}
+
+          <div className="space-y-2">
+            {review.unresolved_users.map((u) => (
+              <div key={u.user_id} className="border border-border rounded-lg px-3 py-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-medium">{u.full_name}</span>
+                  <Badge variant={roleBadgeVariant(u.role as UserRole)}>
+                    {u.role.replace(/_/g, " ")}
+                  </Badge>
+                  {!u.is_active && <Badge variant="outline">Inactive</Badge>}
+                </div>
+                <p className="text-xs text-muted-foreground mt-1">{u.reason}</p>
+                {u.projects_without_company.length > 0 && (
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Projects with no company:{" "}
+                    {u.projects_without_company.slice(0, 5).join(", ")}
+                    {u.projects_without_company.length > 5 ? "…" : ""}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <p className="text-[11px] text-muted-foreground">
+            Reaching every company is correct for group management and for system
+            administrators, and a gap for anyone else. Changing an account&apos;s
+            scope is a deliberate action and is not done from this screen.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function UsersPage() {
   const { role, loading: authLoading } = useAuthContext();
   const [users, setUsers] = useState<User[]>([]);
@@ -667,6 +773,9 @@ export default function UsersPage() {
           onDismiss={() => setCreated(null)}
         />
       )}
+
+      {/* Company access migration review — read-only, hidden when empty */}
+      <CompanyAccessReviewPanel />
 
       {/* Table */}
       <div className="bg-card border border-border rounded-xl overflow-hidden">

@@ -295,6 +295,114 @@ def _create_mr_submitted_alert(db: Session, mr: "MaterialRequest") -> None:
     logger.info("mr alert queued notifications=%d mr=%s", len(queued), mr.request_number)
 
 
+# The email statuses that mean the supplier was actually reached.
+#
+# MANUAL_SENT is here because `POST /material-requests/{id}/mark-sent` writes it
+# when the office sent the enquiry themselves. It was once missing from the
+# pipeline's equivalent list, which pinned MR-86D34CE5-0003 on step 3 while the
+# supplier's quotation was already in hand. Kept in one place so the two cannot
+# disagree again.
+CONTACTED_EMAIL_STATUSES = ("SENT", "MOCK_SENT", "MANUAL_SENT")
+
+
+def skip_supplier_email(
+    db: Session,
+    mr_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    reason: Optional[str] = None,
+):
+    """
+    Record that the supplier enquiry will not be emailed, after approval.
+
+    The toggle at approval time could already do this; nothing could afterwards.
+    So an approved request whose email never went out had exactly two ways
+    forward: send it, or stay on step 3. This is the third, for the ordinary
+    case where the supplier was reached another way, or does not need emailing
+    at all.
+
+    Returns the log row. Idempotent: skipping twice returns the first row rather
+    than stacking duplicates. Refuses when the supplier has already been
+    contacted, because then step 3 is complete and skipping would only muddle
+    the record of what happened.
+    """
+    from app.models.mr_email_log import MREmailLog
+    from app.models.supplier import Supplier
+
+    mr = get_request(db, mr_id)
+    if mr.status not in (RecordStatus.APPROVED, RecordStatus.CONVERTED_TO_PO):
+        raise ValidationError(
+            "Only an approved request can have its supplier email skipped. "
+            f"This one is {mr.status.value if hasattr(mr.status, 'value') else mr.status}."
+        )
+
+    # Serialise concurrent skips of the same request.
+    #
+    # Everything below is check-then-insert, which two simultaneous clicks can
+    # interleave: both read "no SKIPPED row", both insert, and the request ends
+    # up with two. There is no unique constraint to lean on -- mr_email_logs is
+    # an append-only log and deliberately allows many rows per request -- and
+    # adding one would mean a migration, which this release is not taking.
+    #
+    # So take a row lock on the request itself. The second caller waits here,
+    # then finds the first caller's row and returns it through the idempotent
+    # path below. Released by the commit at the end, and scoped to one request,
+    # so skips of different requests do not queue behind each other.
+    db.query(MaterialRequest).filter(
+        MaterialRequest.id == mr.id
+    ).with_for_update().first()
+
+    contacted = (
+        db.query(MREmailLog)
+        .filter(
+            MREmailLog.material_request_id == mr.id,
+            MREmailLog.status.in_(CONTACTED_EMAIL_STATUSES),
+        )
+        .first()
+    )
+    if contacted:
+        raise ValidationError(
+            "The supplier enquiry is already recorded as sent "
+            f"({contacted.status}), so there is nothing to skip."
+        )
+
+    existing = (
+        db.query(MREmailLog)
+        .filter(
+            MREmailLog.material_request_id == mr.id,
+            MREmailLog.status == "SKIPPED",
+        )
+        .first()
+    )
+    if existing:
+        return existing
+
+    supplier = db.get(Supplier, mr.preferred_supplier_id) if mr.preferred_supplier_id else None
+    note = (reason or "").strip()
+    row = MREmailLog(
+        material_request_id=mr.id,
+        supplier_id=mr.preferred_supplier_id,
+        sent_to_email=(supplier.email if supplier and supplier.email else ""),
+        email_subject="Supplier email skipped",
+        # The reason is the useful part six months later, so it is stored rather
+        # than only audited.
+        error_message=note or None,
+        status="SKIPPED",
+        sent_by=actor_id,
+        sent_at=None,
+        created_at=datetime.now(timezone.utc),
+    )
+    db.add(row)
+    audit_service.write_event(
+        db, AuditAction.UPDATE, "material_request", actor_id, mr.id,
+        after_value={"supplier_email": "SKIPPED", "reason": note or None},
+        notes="Supplier enquiry email skipped after approval.",
+    )
+    db.commit()
+    db.refresh(row)
+    logger.info("mr email_skipped mr=%s by=%s", mr.request_number, actor_id)
+    return row
+
+
 def _log_supplier_email_skipped(db: Session, mr: MaterialRequest, actor_id: uuid.UUID) -> None:
     """Record that the approver deliberately approved without emailing the supplier.
 
@@ -309,7 +417,7 @@ def _log_supplier_email_skipped(db: Session, mr: MaterialRequest, actor_id: uuid
         db.query(MREmailLog)
         .filter(
             MREmailLog.material_request_id == mr.id,
-            MREmailLog.status.in_(("SENT", "MOCK_SENT")),
+            MREmailLog.status.in_(CONTACTED_EMAIL_STATUSES),
         )
         .first()
     )

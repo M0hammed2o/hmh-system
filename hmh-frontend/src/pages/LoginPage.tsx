@@ -9,6 +9,80 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { HMHLogo } from "@/components/HMHLogo";
 
+/**
+ * What to tell someone whose sign-in attempt threw.
+ *
+ * This used to be the single string "Invalid email or password." for every
+ * possible failure, which is wrong in a way that costs the user their morning.
+ * Three different truths all arrived as "you mistyped your password":
+ *
+ *   * the request got no answer at all (dropped connection, server restarting);
+ *   * a 429 from the login rate limiter -- 10 attempts per minute *per IP*,
+ *     shared between /login and /refresh, and the sign-in flow calls both. An
+ *     office behind one NATed address therefore runs out after about five
+ *     people, and every one of them was told their password was wrong;
+ *   * 423 ACCOUNT_LOCKED and the 401 carrying "Account is disabled.", both of
+ *     which the backend states plainly and this screen threw away.
+ *
+ * Only the last of those is a credential problem, and being told to retype a
+ * correct password is the one instruction guaranteed to make things worse:
+ * `auth_service` locks an account for thirty minutes after five genuine
+ * failures, and retrying into a 429 just extends the window.
+ *
+ * Observed, not theorised: 13 posts to /api/v1/auth/login returned
+ *   1-10  401 {"success":false,"message":"Invalid credentials.","code":"UNAUTHORIZED"}
+ *   11-13 429 {"detail":"Too many requests — please try again later."}
+ * The two shapes differ because HMHException has a handler that writes
+ * `message` and FastAPI's own HTTPException does not, so anything reading only
+ * `message` silently loses every 429. Read both keys.
+ *
+ * Relaying the backend's 4xx text is not a new disclosure: the same string is
+ * in the HTTP response either way, so hiding it only ever misled the person
+ * typing, never an attacker reading the API.
+ */
+export function signInFailureMessage(err: unknown): string {
+  const res = (err as {
+    response?: { status?: number; data?: { message?: string; detail?: string } };
+  })?.response;
+
+  // No response at all: the request never got an answer, so nothing was
+  // verified. Be explicit, or they will blame the password.
+  if (!res) {
+    return (
+      "Could not reach the server, so your password was not checked. " +
+      "Check your connection and try again — this was not a wrong password."
+    );
+  }
+
+  const status = res.status ?? 0;
+  // HMHException writes `message`; FastAPI's HTTPException writes `detail`.
+  const message = res.data?.message ?? res.data?.detail;
+
+  if (status >= 500) {
+    return (
+      "The server could not complete the sign-in. Your password was not " +
+      "rejected — please try again in a moment."
+    );
+  }
+
+  // Too many attempts from this address. Say so, and say whose fault it is
+  // not: on a shared office connection this triggers on other people's
+  // sign-ins, and retyping only burns more of the same budget.
+  if (status === 429) {
+    return (
+      "Too many sign-in attempts from this connection, so your password was " +
+      "not checked. Wait a minute and try again — this was not a wrong " +
+      "password, and on a shared office connection it can be caused by " +
+      "other people signing in."
+    );
+  }
+
+  // 423 ACCOUNT_LOCKED, and the 401 carrying "Account is disabled."
+  if (message) return message;
+
+  return "Invalid email or password.";
+}
+
 export default function LoginPage() {
   const navigate = useNavigate();
   const location = useLocation();
@@ -42,11 +116,11 @@ export default function LoginPage() {
     let res;
     try {
       res = await authApi.login({ email, password });
-    } catch {
+    } catch (err) {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(REFRESH_TOKEN_KEY);
       localStorage.removeItem(ROLE_KEY);
-      setError("Invalid email or password.");
+      setError(signInFailureMessage(err));
       setLoading(false);
       return;
     }

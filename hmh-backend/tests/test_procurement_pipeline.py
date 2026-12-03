@@ -646,3 +646,465 @@ class TestBOQVariance:
         from app.api.v1.procurement_pipeline import _boq_variance
         q = self._make_quote_stub(100.0, 0.0)
         assert _boq_variance(q) is None
+
+
+class TestManuallySentEnquiry:
+    """
+    An enquiry the office sent by hand still contacts the supplier.
+
+    Reported on MR-86D34CE5-0003 (Cornubia): the supplier had received the
+    enquiry and returned a quotation, and the request still read
+    "3. Email to Supplier", offering "Resend Email".
+
+    `POST /material-requests/{id}/mark-sent` records that case -- staff sent it
+    by WhatsApp, by phone, or from their own mail client -- by writing an
+    MREmailLog with status MANUAL_SENT. The pipeline counted only SENT and
+    MOCK_SENT, so that row completed nothing and the request could never leave
+    step 3. SKIPPED, which records that the supplier was deliberately *not*
+    contacted, completed the step the whole time.
+    """
+
+    def _mark_sent_by_hand(self, client, tok, mr_id):
+        """The real path: prepare a draft, then mark it sent outside the system."""
+        prep = client.post(
+            f"/api/v1/material-requests/{mr_id}/prepare-email", headers=auth(tok)
+        )
+        assert prep.status_code == 200, prep.text
+        marked = client.post(
+            f"/api/v1/material-requests/{mr_id}/mark-sent", headers=auth(tok)
+        )
+        assert marked.status_code == 200, marked.text
+        assert marked.json()["data"]["status"] == "MANUAL_SENT"
+
+    def test_marking_the_enquiry_sent_by_hand_completes_step_3(self, db, client, setup):
+        """
+        Uses the supplier with no email address on file, which is why somebody
+        would send the enquiry by hand in the first place -- and which also
+        guarantees approval cannot have auto-sent anything. Without that, a
+        MOCK_SENT row from the approval would complete step 3 on its own and
+        this test would pass while proving nothing.
+        """
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_no_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+
+        # Precondition: nothing the pipeline previously accepted is present.
+        logs = client.get(
+            f"/api/v1/material-requests/{mr['id']}/email-log", headers=auth(tok)
+        ).json()["data"]
+        assert not [l for l in logs if l["status"] in ("SENT", "MOCK_SENT", "SKIPPED")], (
+            "this test is only meaningful while MANUAL_SENT is the sole reason "
+            f"step 3 could complete; found {[l['status'] for l in logs]}"
+        )
+
+        self._mark_sent_by_hand(client, tok, mr["id"])
+
+        r = client.get(f"/api/v1/procurement/mrs/{mr['id']}/pipeline", headers=auth(tok))
+        data = r.json()["data"]
+        steps = {s["step"]: s for s in data["steps"]}
+        assert steps[3]["status"] == "COMPLETE", (
+            "an enquiry the office sent by hand must complete step 3; the "
+            "request was stuck there with the quotation already received"
+        )
+        assert steps[3]["email_sent"] is True
+        assert data["current_step"] > 3, (
+            "the pipeline must move past the email step, or the request is "
+            "pinned on 3 for good"
+        )
+
+    def test_the_hand_sent_enquiry_is_reported_with_its_own_status(self, db, client, setup):
+        """
+        Completing the step must not erase *how* it was sent. The row keeps
+        MANUAL_SENT so the screen can distinguish an email the system sent from
+        one a person sent, which matters when chasing a supplier who says they
+        never received it.
+        """
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_no_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+        self._mark_sent_by_hand(client, tok, mr["id"])
+
+        r = client.get(f"/api/v1/procurement/mrs/{mr['id']}/pipeline", headers=auth(tok))
+        step3 = {s["step"]: s for s in r.json()["data"]["steps"]}[3]
+        assert any(entry["status"] == "MANUAL_SENT" for entry in step3["email_logs"]), (
+            "the manual send must appear in the step's own log list, not just "
+            "flip a boolean"
+        )
+
+    def test_a_failed_send_still_does_not_complete_step_3(self, db, client, setup):
+        """
+        The other half: widening what counts as contact must not let a genuine
+        delivery failure pass. A FAILED row means the supplier was not reached,
+        and the step has to stay open so somebody resends it.
+        """
+        from datetime import datetime, timezone
+
+        from app.models.mr_email_log import MREmailLog
+
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+
+        # Drop whatever approval produced, leaving only an explicit failure.
+        db.query(MREmailLog).filter(
+            MREmailLog.material_request_id == uuid.UUID(mr["id"])
+        ).delete(synchronize_session=False)
+        db.add(MREmailLog(
+            material_request_id=uuid.UUID(mr["id"]),
+            supplier_id=uuid.UUID(setup["supplier_email"]["id"]),
+            sent_to_email=setup["supplier_email"]["email"],
+            email_subject="Enquiry",
+            email_body="<p>Enquiry</p>",
+            status="FAILED",
+            error_message="SMTP connection refused",
+            created_at=datetime.now(timezone.utc),
+        ))
+        db.commit()
+
+        r = client.get(f"/api/v1/procurement/mrs/{mr['id']}/pipeline", headers=auth(tok))
+        steps = {s["step"]: s for s in r.json()["data"]["steps"]}
+        assert steps[3]["status"] != "COMPLETE"
+        assert steps[3]["email_sent"] is False
+
+
+class TestSkipSupplierEmail:
+    """
+    Skipping the email after approval.
+
+    The approval screen has always had a toggle for this. Nothing could do it
+    afterwards, so an approved request whose email never went out had two ways
+    forward -- send it, or sit on step 3 indefinitely. This is the third, for
+    the ordinary case where the supplier was reached another way or has no
+    email address at all.
+    """
+
+    def _skip(self, client, tok, mr_id, reason=None):
+        return client.post(
+            f"/api/v1/material-requests/{mr_id}/skip-email",
+            json={"reason": reason},
+            headers=auth(tok),
+        )
+
+    def test_skipping_completes_step_3_and_opens_quotation(self, db, client, setup):
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_no_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+
+        r = self._skip(client, tok, mr["id"], reason="Phoned the supplier instead")
+        assert r.status_code == 200, r.text
+        assert r.json()["data"]["status"] == "SKIPPED"
+        assert r.json()["data"]["reason"] == "Phoned the supplier instead"
+
+        pipeline = client.get(
+            f"/api/v1/procurement/mrs/{mr['id']}/pipeline", headers=auth(tok)
+        ).json()["data"]
+        steps = {s["step"]: s for s in pipeline["steps"]}
+        assert steps[3]["status"] == "COMPLETE"
+        assert steps[3]["email_skipped"] is True
+        assert steps[3]["email_sent"] is False, (
+            "a skipped step must never be reported as sent -- the record has to "
+            "say what actually happened"
+        )
+        assert pipeline["current_step"] > 3
+
+        # Not just "past step 3" -- step 4 has to be the *live* step, because
+        # the pipeline hides its quote entry box while a step is WAITING. This
+        # assertion exists because the browser run caught exactly that: the
+        # request moved off step 3 and still offered no way to record the
+        # quotation, while `current_step > 3` passed.
+        assert steps[4]["status"] == "CURRENT", (
+            "after skipping, quotation must be the live step -- otherwise the "
+            "screen offers no way to record the quote and skipping achieves "
+            "nothing"
+        )
+
+    def test_skipping_twice_does_not_stack_rows(self, db, client, setup):
+        """Idempotent: a double click must not leave two SKIPPED rows behind."""
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_no_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+
+        first = self._skip(client, tok, mr["id"])
+        second = self._skip(client, tok, mr["id"])
+        assert first.status_code == 200
+        assert second.status_code == 200
+
+        logs = client.get(
+            f"/api/v1/material-requests/{mr['id']}/email-log", headers=auth(tok)
+        ).json()["data"]
+        assert len([l for l in logs if l["status"] == "SKIPPED"]) == 1
+
+    def test_skipping_is_refused_once_the_supplier_has_been_emailed(self, db, client, setup):
+        """
+        Nothing to skip. The supplier with an email address gets a MOCK_SENT row
+        from approval in the test environment, so step 3 is already complete and
+        recording a skip would only confuse the history.
+        """
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+
+        logs = client.get(
+            f"/api/v1/material-requests/{mr['id']}/email-log", headers=auth(tok)
+        ).json()["data"]
+        assert any(l["status"] in ("SENT", "MOCK_SENT") for l in logs), (
+            "precondition: this test needs the approval email to have gone out"
+        )
+
+        r = self._skip(client, tok, mr["id"])
+        assert r.status_code == 422, r.text
+        assert "already recorded as sent" in r.text
+
+    def test_a_request_not_yet_approved_cannot_skip(self, db, client, setup):
+        """Skipping is a post-approval action; before that the step is not live."""
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_no_email"]["id"])
+        _submit(client, tok, mr["id"])
+
+        r = self._skip(client, tok, mr["id"])
+        assert r.status_code == 422, r.text
+        assert "approved" in r.text.lower()
+
+    def test_the_email_can_still_be_sent_after_a_skip(self, db, client, setup):
+        """
+        A skip is not a dead end. If the office later decides to email after
+        all, the send takes precedence and the step reports sent, not skipped.
+        """
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_email"]["id"])
+        _submit(client, tok, mr["id"])
+
+        # Approve without emailing, so the skip is the only record present.
+        client.post(
+            f"/api/v1/material-requests/{mr['id']}/approve",
+            json={"send_supplier_email": False},
+            headers=auth(tok),
+        )
+        self._skip(client, tok, mr["id"])
+
+        sent = client.post(
+            f"/api/v1/material-requests/{mr['id']}/send-email", headers=auth(tok)
+        )
+        assert sent.status_code == 200, sent.text
+
+        steps = {
+            s["step"]: s
+            for s in client.get(
+                f"/api/v1/procurement/mrs/{mr['id']}/pipeline", headers=auth(tok)
+            ).json()["data"]["steps"]
+        }
+        assert steps[3]["status"] == "COMPLETE"
+        assert steps[3]["email_sent"] is True
+        assert steps[3]["email_skipped"] is False
+
+
+class TestSkipEmailSafeguards:
+    """
+    The guarantees around skipping, not just the happy path.
+
+    Each test here answers one of the confirmations asked for before release:
+    authorisation, tenant isolation, concurrency, audit, and that skipping
+    sends nothing.
+    """
+
+    def _skip(self, client, tok, mr_id, reason=None):
+        return client.post(
+            f"/api/v1/material-requests/{mr_id}/skip-email",
+            json={"reason": reason},
+            headers=auth(tok),
+        )
+
+    def _approved_mr(self, client, tok, setup):
+        mr = _make_mr(client, tok, setup["project"]["id"], setup["site"]["id"],
+                      supplier_id=setup["supplier_no_email"]["id"])
+        _submit(client, tok, mr["id"])
+        _approve(client, tok, mr["id"])
+        return mr
+
+    def test_site_staff_cannot_skip_the_supplier_email(self, db, client, setup):
+        """
+        Skipping is an office decision. A site role can raise a request; it
+        cannot decide that a supplier will not be asked to quote.
+        """
+        office = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, office, setup)
+
+        site = login(client, setup["site_mgr"]["email"], setup["site_mgr"]["password"])
+        r = self._skip(client, site, mr["id"])
+        assert r.status_code == 403, r.text
+
+        # And nothing was written by the attempt.
+        logs = client.get(
+            f"/api/v1/material-requests/{mr['id']}/email-log", headers=auth(office)
+        ).json()["data"]
+        assert not [l for l in logs if l["status"] == "SKIPPED"]
+
+    def test_an_unauthenticated_caller_cannot_skip(self, db, client, setup):
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, tok, setup)
+        assert client.post(
+            f"/api/v1/material-requests/{mr['id']}/skip-email", json={}
+        ).status_code == 401
+
+    def test_a_site_role_without_access_to_the_project_is_refused(self, db, client, setup):
+        """
+        The project boundary, which is the one that applies to site-level roles.
+
+        `check_project_access` is explicit that office roles are company-wide
+        by design and only SITE_MANAGER, SITE_STAFF and SITE_MANAGER_VIEW need
+        an explicit UserProjectAccess row. So the project boundary is tested
+        with a site role that has none -- testing it with an office user would
+        assert the opposite of the documented model.
+        """
+        from tests.conftest import make_user
+
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, tok, setup)
+
+        stranger = make_user(db, role="SITE_MANAGER")   # no project access row
+        db.commit()
+
+        out_tok = login(client, stranger["email"], stranger["password"])
+        r = self._skip(client, out_tok, mr["id"])
+        assert r.status_code in (403, 404), r.text
+        assert "SKIPPED" not in r.text
+
+    def test_an_office_user_outside_the_company_is_refused(self, db, client, setup):
+        """
+        The company boundary, which is the one that applies to office roles --
+        and the whole point of migration 0086.
+
+        An office account narrowed to LISTED_COMPANIES with no grant must not
+        reach this project's requests, even though office roles bypass the
+        per-project check.
+        """
+        from app.models.user import User
+        from tests.conftest import make_user
+
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, tok, setup)
+
+        outsider = make_user(db, role="OFFICE_USER")
+        db.query(User).filter(User.id == uuid.UUID(outsider["id"])).update(
+            {"company_scope": "LISTED_COMPANIES"}
+        )
+        db.commit()
+
+        out_tok = login(client, outsider["email"], outsider["password"])
+        r = self._skip(client, out_tok, mr["id"])
+        assert r.status_code == 403, r.text
+
+        logs = client.get(
+            f"/api/v1/material-requests/{mr['id']}/email-log", headers=auth(tok)
+        ).json()["data"]
+        assert not [l for l in logs if l["status"] == "SKIPPED"], (
+            "a refused caller must not have written anything"
+        )
+
+    def test_the_reason_reaches_the_audit_log(self, db, client, setup):
+        """
+        The reason is the useful part months later, so it must survive in the
+        audit trail and not only in the log row.
+        """
+        from app.models.audit import AuditEvent
+
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, tok, setup)
+
+        assert self._skip(
+            client, tok, mr["id"], reason="Collected over the counter"
+        ).status_code == 200
+
+        events = (
+            db.query(AuditEvent)
+            .filter(AuditEvent.entity_id == uuid.UUID(mr["id"]))
+            .all()
+        )
+        matching = [
+            e for e in events
+            if isinstance(e.after_value, dict)
+            and e.after_value.get("supplier_email") == "SKIPPED"
+        ]
+        assert matching, "the skip must be audited against the material request"
+        assert matching[0].after_value.get("reason") == "Collected over the counter"
+
+    def test_skipping_sends_no_email(self, db, client, setup, monkeypatch):
+        """
+        The whole point. If skipping could trigger a send, the supplier would
+        be emailed by the button whose job is to avoid emailing them.
+        """
+        import app.services.email_service as email_service
+
+        sent: list = []
+        monkeypatch.setattr(
+            email_service, "send_mr_approval_email",
+            lambda *a, **k: sent.append(1),
+        )
+
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, tok, setup)
+        # Approval itself attempts a send, and that is not what is under test.
+        # Clearing here is what makes the assertion below about the skip alone.
+        sent.clear()
+
+        assert self._skip(client, tok, mr["id"]).status_code == 200
+
+        assert not sent, "skipping must not reach the email sender"
+
+        logs = client.get(
+            f"/api/v1/material-requests/{mr['id']}/email-log", headers=auth(tok)
+        ).json()["data"]
+        assert not [l for l in logs if l["status"] in ("SENT", "MOCK_SENT")]
+
+    def test_quotation_approval_still_works_after_a_skip(self, db, client, setup):
+        """
+        Regression guard on the path this unblocks: having skipped, the request
+        must actually be able to continue to a quote and an approval.
+        """
+        tok = login(client, setup["office"]["email"], setup["office"]["password"])
+        mr = self._approved_mr(client, tok, setup)
+        self._skip(client, tok, mr["id"])
+
+        quote = client.post(
+            f"/api/v1/material-requests/{mr['id']}/quotes",
+            json={
+                "supplier_id": setup["supplier_no_email"]["id"],
+                "description": "Cement 42.5N",
+                "quoted_quantity": 10,
+                "unit_price": 95.0,
+                "unit": "bag",
+            },
+            headers=auth(tok),
+        )
+        assert quote.status_code == 201, quote.text
+
+        owner = login(client, setup["owner"]["email"], setup["owner"]["password"])
+        approved = client.post(
+            f"/api/v1/procurement/mrs/{mr['id']}/quotes/{quote.json()['data']['id']}/approve",
+            json={}, headers=auth(owner),
+        )
+        assert approved.status_code == 200, approved.text
+
+        steps = {
+            s["step"]: s
+            for s in client.get(
+                f"/api/v1/procurement/mrs/{mr['id']}/pipeline", headers=auth(tok)
+            ).json()["data"]["steps"]
+        }
+        assert steps[3]["status"] == "COMPLETE"
+        assert steps[4]["status"] == "COMPLETE", "the quote carried step 4"
+        assert steps[5]["status"] == "CURRENT", "a purchase order is now the next step"

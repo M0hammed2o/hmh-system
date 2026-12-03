@@ -136,6 +136,52 @@ export const materialRequestsApi = {
     return res.data.data;
   },
 
+  /**
+   * Record that the supplier enquiry will not be emailed.
+   *
+   * Writes a SKIPPED log row, never a SENT one, so the pipeline and the screen
+   * can still tell "deliberately not emailed" from "sent". Sending it later
+   * still works and takes precedence. Refused once the supplier has already
+   * been contacted, since then there is nothing to skip.
+   */
+  skipEmail: async (
+    mrId: string,
+    reason?: string,
+  ): Promise<{ status: string; reason: string | null; skipped_at: string | null }> => {
+    try {
+      const res = await client.post<{
+        data: { status: string; reason: string | null; skipped_at: string | null };
+      }>(`/material-requests/${mrId}/skip-email`, { reason: reason ?? null });
+      return res.data.data;
+    } catch (err: unknown) {
+      // Merging this release deploys the frontend via Vercel immediately and
+      // the backend via Render not at all, so for the length of one backend
+      // deploy this button exists in the browser while the route behind it
+      // does not. FastAPI answers an unknown path with 404 and a known path
+      // with the wrong method with 405, and the raw body for either is
+      // "Not Found" / "Method Not Allowed" -- which, shown in the red strip on
+      // a procurement screen, reads like the request is broken.
+      //
+      // So say what is actually true. The button is safely unavailable rather
+      // than mysteriously failing, and nothing is written either way.
+      const status = (err as { response?: { status?: number } })?.response?.status;
+      if (status === 404 || status === 405) {
+        throw {
+          response: {
+            data: {
+              message:
+                "Skipping the supplier email is not available on the server "
+                + "yet — it arrives with the next backend deployment. Nothing "
+                + "has been changed. Until then, use Resend Email, or record "
+                + "the quote from the request itself.",
+            },
+          },
+        };
+      }
+      throw err;
+    }
+  },
+
   getEmailLog: async (mrId: string): Promise<MREmailLog[]> => {
     const res = await client.get<{ data: MREmailLog[] }>(`/material-requests/${mrId}/email-log`);
     return res.data.data;
