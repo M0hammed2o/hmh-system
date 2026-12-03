@@ -129,6 +129,25 @@ def get_pipeline(mr_id: uuid.UUID, db: DbSession):
     supplier_name      = supplier.name if supplier else None
     supplier_email     = supplier.email if supplier else None
 
+    # What counts as "the supplier has been contacted".
+    #
+    # MANUAL_SENT belongs here and was missing.
+    # `POST /material-requests/{id}/mark-sent` writes it when office staff send
+    # the enquiry themselves -- by WhatsApp, by phone, or from their own mail
+    # client -- and `EmailDraftModal` already treats it as sent. This pipeline
+    # did not, so step 3 could never complete: the request stayed pinned there
+    # for good, still offering "Resend Email", while the quotation it was
+    # waiting for had already come back. Reported on MR-86D34CE5-0003
+    # (Cornubia), where the supplier had quoted and the request still read
+    # "3. Email to Supplier".
+    #
+    # Excluding it was stranger than including it: SKIPPED -- which records
+    # that the supplier was deliberately *not* contacted -- has always
+    # completed this step. The three statuses here all mean the enquiry
+    # reached the supplier; the row keeps its own status, so the screen can
+    # still say *how* it was sent.
+    _CONTACTED_STATUSES = ("SENT", "MOCK_SENT", "MANUAL_SENT")
+
     # All email logs for this MR (chronological) — multi-supplier MRs send one
     # email per supplier so there may be several logs.
     email_logs_raw = (
@@ -138,7 +157,7 @@ def get_pipeline(mr_id: uuid.UUID, db: DbSession):
         .all()
     )
     email_log = email_logs_raw[-1] if email_logs_raw else None  # latest, kept for compat
-    email_sent = any(l.status in ("SENT", "MOCK_SENT") for l in email_logs_raw)
+    email_sent = any(l.status in _CONTACTED_STATUSES for l in email_logs_raw)
     # Approver deliberately approved without emailing the supplier. The step counts
     # as done so the pipeline can still progress and close, but it is never reported
     # as sent — the UI distinguishes sent / not sent yet / intentionally skipped.
@@ -150,7 +169,7 @@ def get_pipeline(mr_id: uuid.UUID, db: DbSession):
             "status":   l.status,
         }
         for l in email_logs_raw
-        if l.status in ("SENT", "MOCK_SENT")
+        if l.status in _CONTACTED_STATUSES
     ]
 
     # Quotes

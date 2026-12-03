@@ -378,6 +378,43 @@ def mark_mr_email_sent(mr_id: uuid.UUID, db: DbSession, current_user: CurrentUse
     return ApiSuccess(data={"status": "no_draft"}, message="No draft to mark sent.")
 
 
+class SkipEmailBody(BaseModel):
+    reason: Optional[str] = None
+
+
+@mr_router.post("/{mr_id}/skip-email", response_model=ApiSuccess[dict], dependencies=[OFFICE_AND_ABOVE])
+def skip_mr_email(
+    mr_id: uuid.UUID,
+    db: DbSession,
+    current_user: CurrentUser,
+    body: SkipEmailBody | None = None,
+):
+    """
+    Record that the supplier enquiry will not be emailed, after approval.
+
+    The approval screen has always had a toggle for this; nothing could do it
+    afterwards, so an approved request whose email never went out could only be
+    sent or left sitting on step 3. This is for the ordinary case where the
+    supplier was reached another way.
+
+    Writes a SKIPPED log row, never a SENT one, so the pipeline and the screen
+    can still tell "deliberately not emailed" from "sent". Sending it later
+    still works and takes precedence.
+    """
+    get_and_check_project_resource(db, current_user, MaterialRequest, mr_id, "Material request not found.")
+    log = mr_service.skip_supplier_email(
+        db, mr_id, current_user.id, reason=(body.reason if body else None)
+    )
+    return ApiSuccess(
+        data={
+            "status": log.status,
+            "reason": log.error_message,
+            "skipped_at": log.created_at.isoformat() if log.created_at else None,
+        },
+        message="Supplier email skipped. The request can continue to quotation.",
+    )
+
+
 @mr_router.post("/{mr_id}/reject", response_model=ApiSuccess[MaterialRequestRead], dependencies=[OFFICE_AND_ABOVE])
 def reject_request(mr_id: uuid.UUID, body: RejectBody, db: DbSession, current_user: CurrentUser):
     get_and_check_project_resource(db, current_user, MaterialRequest, mr_id, "Material request not found.")

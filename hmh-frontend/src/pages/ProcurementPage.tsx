@@ -8,7 +8,7 @@ import {
   Plus, Check, X, ChevronRight, AlertTriangle, Mail,
   MailCheck, RefreshCw, FileText, ShoppingCart, Warehouse, ArrowRight,
   CheckCircle2, Circle, Clock, Package, Receipt, CreditCard,
-  Search, Lock, Unlock, AlertCircle, Trash2,
+  Search, Lock, Unlock, AlertCircle, Trash2, SkipForward,
 } from "lucide-react";
 import { useAuthContext } from "@/context/AuthContext";
 import { suppliersApi } from "@/api/suppliers";
@@ -1447,6 +1447,34 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
     } finally { setActionLoading(null); }
   };
 
+  /**
+   * Skip the supplier email and let the request move on to quotation.
+   *
+   * For the ordinary case where the supplier was reached another way, or has no
+   * email address at all. The server writes a SKIPPED log row, never a SENT
+   * one, so the record still says what actually happened -- and sending the
+   * email later still works and takes precedence.
+   *
+   * The prompt doubles as the confirmation: Cancel aborts, OK with an empty box
+   * skips without a reason. Routed through `act` so a refusal lands in the
+   * existing error strip rather than an alert.
+   */
+  const handleSkipEmail = () => {
+    const reason = window.prompt(
+      "Skip the supplier email for this request?\n\n"
+      + "Use this when the supplier was reached another way, or does not need "
+      + "emailing. The request moves on to quotation and the step is recorded as "
+      + "skipped, never as sent. You can still send the email afterwards.\n\n"
+      + "Reason (optional):",
+      "",
+    );
+    if (reason === null) return;
+    act(async () => {
+      const { materialRequestsApi } = await import("@/api/materialRequests");
+      return materialRequestsApi.skipEmail(mrId, reason.trim() || undefined);
+    }, "skip_email");
+  };
+
   if (fetching) return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-foreground/40">
       <div className="bg-card border border-border rounded-xl w-full max-w-xl p-8 text-center">
@@ -1722,6 +1750,23 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
                                   {actionLoading === "switch_supplier" ? "Switching…" : "Switch"}
                                 </Button>
                               </div>
+
+                              {/*
+                                A supplier with no email address is the clearest
+                                case for skipping altogether: without this, the
+                                only ways off step 3 were to invent an address
+                                or to change supplier.
+                              */}
+                              <p className="text-[11px] text-muted-foreground font-medium">
+                                Or carry on without emailing:
+                              </p>
+                              <Button size="sm" variant="ghost"
+                                className="h-7 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                                disabled={!!actionLoading}
+                                onClick={handleSkipEmail}>
+                                <SkipForward className="w-3 h-3" />
+                                {actionLoading === "skip_email" ? "Skipping…" : "Skip Email"}
+                              </Button>
                             </div>
                           </WriteGuard>
                         )}
@@ -1768,15 +1813,36 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
                           <p className="text-xs text-muted-foreground">Email to {pipeline.supplier.email}</p>
                         )}
                         <WriteGuard>
-                          <Button size="sm" variant="outline" className="h-7 text-xs gap-1 mt-1"
-                            disabled={!!actionLoading}
-                            onClick={() => act(async () => {
-                              const { materialRequestsApi } = await import("@/api/materialRequests");
-                              return materialRequestsApi.sendEmail(mrId);
-                            }, "send_email")}>
-                            <Mail className="w-3 h-3" />
-                            {actionLoading === "send_email" ? "Sending…" : "Resend Email"}
-                          </Button>
+                          <div className="flex flex-wrap items-center gap-2 mt-1">
+                            <Button size="sm" variant="outline" className="h-7 text-xs gap-1"
+                              disabled={!!actionLoading}
+                              onClick={() => act(async () => {
+                                const { materialRequestsApi } = await import("@/api/materialRequests");
+                                return materialRequestsApi.sendEmail(mrId);
+                              }, "send_email")}>
+                              <Mail className="w-3 h-3" />
+                              {actionLoading === "send_email" ? "Sending…" : "Resend Email"}
+                            </Button>
+
+                            {/*
+                              Skip the email and move on.
+                              Offered only while the supplier has not been
+                              contacted and the step has not already been
+                              skipped -- otherwise the server refuses it and the
+                              button would be a dead end. The prompt doubles as
+                              the confirmation: Cancel aborts, OK with an empty
+                              box skips without a reason.
+                            */}
+                            {!step.email_sent && !step.email_skipped && (
+                              <Button size="sm" variant="ghost"
+                                className="h-7 text-xs gap-1 text-muted-foreground hover:text-foreground"
+                                disabled={!!actionLoading}
+                                onClick={handleSkipEmail}>
+                                <SkipForward className="w-3 h-3" />
+                                {actionLoading === "skip_email" ? "Skipping…" : "Skip Email"}
+                              </Button>
+                            )}
+                          </div>
                         </WriteGuard>
                       </div>
                     ) : null}

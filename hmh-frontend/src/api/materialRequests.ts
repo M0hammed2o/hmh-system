@@ -136,6 +136,24 @@ export const materialRequestsApi = {
     return res.data.data;
   },
 
+  /**
+   * Record that the supplier enquiry will not be emailed.
+   *
+   * Writes a SKIPPED log row, never a SENT one, so the pipeline and the screen
+   * can still tell "deliberately not emailed" from "sent". Sending it later
+   * still works and takes precedence. Refused once the supplier has already
+   * been contacted, since then there is nothing to skip.
+   */
+  skipEmail: async (
+    mrId: string,
+    reason?: string,
+  ): Promise<{ status: string; reason: string | null; skipped_at: string | null }> => {
+    const res = await client.post<{
+      data: { status: string; reason: string | null; skipped_at: string | null };
+    }>(`/material-requests/${mrId}/skip-email`, { reason: reason ?? null });
+    return res.data.data;
+  },
+
   getEmailLog: async (mrId: string): Promise<MREmailLog[]> => {
     const res = await client.get<{ data: MREmailLog[] }>(`/material-requests/${mrId}/email-log`);
     return res.data.data;
