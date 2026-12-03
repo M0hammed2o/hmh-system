@@ -289,9 +289,22 @@ def get_pipeline(mr_id: uuid.UUID, db: DbSession):
               supplier_email=supplier_email,
               missing_email=is_approved and not supplier_has_email and not email_skipped),
 
+        # `email_skipped` counts here, not just `email_sent`.
+        #
+        # Found by driving the browser rather than the API: skipping the email
+        # completed step 3 and left this step WAITING, because the condition
+        # read `email_sent` alone. The pipeline hides its quote entry box while
+        # a step is WAITING, so the request moved off step 3 and still offered
+        # no way to record the quotation -- which is the entire point of
+        # skipping. The API test asserted `current_step > 3` and passed, and
+        # could not see it.
+        #
+        # Either way the supplier question is settled: the enquiry went out, or
+        # somebody decided deliberately that it would not. Quotation is the
+        # live step in both cases.
         _step(4, "QUOTATION", "Supplier Quotation",
               _s(bool(approved_quotes),
-                 email_sent and not approved_quotes,
+                 (email_sent or email_skipped) and not approved_quotes,
                  blocked=False),
               quotes=quotes,
               pending_count=len(pending_quotes),

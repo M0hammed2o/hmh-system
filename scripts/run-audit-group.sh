@@ -50,8 +50,8 @@ set -u
 
 GROUP="${1:-}"
 case "$GROUP" in
-  procurement|fuel|vehicle|full) ;;
-  *) echo "usage: $0 procurement|fuel|vehicle|full" >&2; exit 2;;
+  procurement|mr-email|fuel|vehicle|full) ;;
+  *) echo "usage: $0 procurement|mr-email|fuel|vehicle|full" >&2; exit 2;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -118,6 +118,16 @@ case "$GROUP" in
     (cd "$BACKEND" && python scripts/seed_external_procurement_audit.py >/dev/null 2>&1)
     (cd "$BACKEND" && python scripts/seed_mixed_batch_demo.py >/dev/null 2>&1)
     SPECS="tests/audit/external-procurement.spec.mjs tests/audit/money-position.spec.mjs tests/audit/batch-review.spec.mjs tests/audit/pending-charges.spec.mjs"
+    ;;
+  mr-email)
+    # Its own group, not folded into `procurement`, for the reason at the top
+    # of this file: the procurement group seeds the mixed batch and the
+    # external-procurement fixture, and this spec needs an approved material
+    # request with no email log -- MR-DEMO-001 -- which is the state that parks
+    # a request on step 3. Sharing a database would have one fixture undo the
+    # other.
+    (cd "$BACKEND" && python scripts/seed_procurement_demo.py >/dev/null 2>&1)
+    SPECS="tests/audit/skip-supplier-email.spec.mjs"
     ;;
   fuel)
     (cd "$BACKEND" && python scripts/seed_fuel_storage_audit.py >/dev/null 2>&1)

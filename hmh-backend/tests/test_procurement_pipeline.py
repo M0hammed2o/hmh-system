@@ -815,6 +815,17 @@ class TestSkipSupplierEmail:
         )
         assert pipeline["current_step"] > 3
 
+        # Not just "past step 3" -- step 4 has to be the *live* step, because
+        # the pipeline hides its quote entry box while a step is WAITING. This
+        # assertion exists because the browser run caught exactly that: the
+        # request moved off step 3 and still offered no way to record the
+        # quotation, while `current_step > 3` passed.
+        assert steps[4]["status"] == "CURRENT", (
+            "after skipping, quotation must be the live step -- otherwise the "
+            "screen offers no way to record the quote and skipping achieves "
+            "nothing"
+        )
+
     def test_skipping_twice_does_not_stack_rows(self, db, client, setup):
         """Idempotent: a double click must not leave two SKIPPED rows behind."""
         tok = login(client, setup["office"]["email"], setup["office"]["password"])
