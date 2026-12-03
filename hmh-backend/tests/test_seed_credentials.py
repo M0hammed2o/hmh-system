@@ -198,3 +198,97 @@ def test_every_seed_script_refuses_a_production_environment(script):
         f"{script} refused only by crashing, which means the guard ran too late:\n"
         f"{combined[:500]}"
     )
+
+
+# ── The production signing secret ───────────────────────────────────────────
+
+class TestProductionSigningSecret:
+    """
+    Production must not sign tokens with a secret published in this repository.
+
+    The 32-character minimum never caught this. The development default is
+    **59 characters**, so a deploy that simply never set SECRET_KEY passed the
+    length check and booted, signing every access and refresh token with a
+    value anybody reading the repository could copy -- enough to mint a token
+    for any user, including an owner. Nothing anywhere noticed.
+
+    Development, test and staging stay exempt so local defaults remain
+    convenient, and CI sets APP_ENV=test deliberately.
+    """
+
+    def _settings(self, **overrides):
+        """Build Settings directly, bypassing the module-level cached instance."""
+        from app.core.config import Settings
+
+        values = {
+            "APP_ENV": "production",
+            "SECRET_KEY": "x7Qm2Lp9Zt4Rv8Ns1Yd6Bg3Wk5Hj0Fc2Ae8Uo4Ip7Tr",
+            "SUPABASE_URL": "https://example.supabase.co",
+            "SUPABASE_SERVICE_KEY": "service-key-for-this-test-only",
+            "FRONTEND_BASE_URL": "https://app.example.com",
+        }
+        values.update(overrides)
+        return Settings(**values)
+
+    def test_a_real_secret_is_accepted_in_production(self):
+        """The guard must not block a legitimate deploy."""
+        settings = self._settings()
+        assert settings.is_production
+
+    def test_the_committed_development_default_is_refused_in_production(self):
+        import pytest
+
+        from app.core.config import _DEV_SECRET_KEY_DEFAULT
+
+        # The premise, executable rather than asserted in a comment: this value
+        # passes the length check, which is why the length check was not enough.
+        assert len(_DEV_SECRET_KEY_DEFAULT) >= 32
+
+        with pytest.raises(Exception) as exc:
+            self._settings(SECRET_KEY=_DEV_SECRET_KEY_DEFAULT)
+        assert "development placeholder" in str(exc.value)
+
+    def test_the_development_default_is_still_fine_in_development(self):
+        from app.core.config import _DEV_SECRET_KEY_DEFAULT
+
+        settings = self._settings(
+            APP_ENV="development",
+            SECRET_KEY=_DEV_SECRET_KEY_DEFAULT,
+            SUPABASE_URL="",
+            SUPABASE_SERVICE_KEY="",
+            FRONTEND_BASE_URL="",
+        )
+        assert not settings.is_production
+
+    def test_placeholder_shapes_are_refused_in_production(self):
+        """
+        The realistic mistake is editing the default rather than replacing it,
+        so substrings are matched and not just the exact value.
+        """
+        import pytest
+
+        for placeholder in (
+            "changeme_changeme_changeme_changeme_changeme",
+            "my-dev_secret-but-longer-than-thirty-two-chars",
+            "PLACEHOLDER-secret-value-long-enough-to-pass-length",
+            "your-secret-key-goes-right-here-and-is-long",
+        ):
+            with pytest.raises(Exception) as exc:
+                self._settings(SECRET_KEY=placeholder)
+            assert "development placeholder" in str(exc.value), placeholder
+
+    def test_a_repeated_character_is_not_a_secret(self):
+        """Passes any length check and carries no entropy."""
+        import pytest
+
+        with pytest.raises(Exception) as exc:
+            self._settings(SECRET_KEY="a" * 64)
+        assert "too little variety" in str(exc.value)
+
+    def test_a_short_secret_is_still_refused(self):
+        """The original rule must survive the new one."""
+        import pytest
+
+        with pytest.raises(Exception) as exc:
+            self._settings(SECRET_KEY="short")
+        assert "at least 32 characters" in str(exc.value)

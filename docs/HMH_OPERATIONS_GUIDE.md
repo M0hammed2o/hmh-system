@@ -21,6 +21,64 @@ second.
 
 ---
 
+## 0. The normal procurement run, for comparison
+
+Most buying still goes through the ordinary route, and it helps to know where
+the external-document work sits relative to it. **Procurement → Procurement**,
+open a request, and it shows seven steps:
+
+| Step | What completes it |
+|---|---|
+| 1. Material Request | Someone raises and submits it |
+| 2. Office Approval | An office role approves it |
+| 3. Email to Supplier | The enquiry is sent — **or skipped**, see below |
+| 4. Supplier Quotation | A quote is recorded **and approved** |
+| 5. Purchase Order | A PO is raised from the approved quote |
+| 6. Invoice Received | The supplier's invoice is captured |
+| 7. Delivery Confirmed | The delivery is received |
+
+The request shows the first step that is not finished, so if it says 3, step 3
+is what to deal with.
+
+**Everything from section 1 onwards is the other route** — paperwork that never
+went through steps 1 to 5 at all.
+
+---
+
+## 0a. Step 3: Skip Email
+
+Step 3 completes when the supplier has actually been contacted. Three things
+count: the system sent the email, you marked it as sent yourself, or you
+**skipped** it.
+
+**Skip Email** is on step 3 beside Resend Email. Use it when:
+
+- you phoned or WhatsApped the supplier instead;
+- you sent the enquiry from your own mail client;
+- the supplier has no email address on file (the button appears there too —
+  previously the only ways on were to invent an address or change supplier);
+- the supplier does not need asking, because you already have their price.
+
+It asks for an optional reason. **Give one** — in six months it is the only
+thing that explains why no email exists. Cancel on that box aborts and changes
+nothing.
+
+What it does and does not do:
+
+- It records the step as **skipped**, never as sent. The history stays honest.
+- **It sends no email.** That is the point of it.
+- The request moves on to step 4, so you can record the quote.
+- You can still send the email afterwards if you change your mind, and that
+  takes precedence over the skip.
+- Pressing it twice leaves one record, not two.
+- It is an office action. Site roles cannot skip, and a request outside your
+  company is refused.
+
+If it is already recorded as sent, the button is not offered — there is nothing
+to skip.
+
+---
+
 ## 1. Uploading a supplier invoice
 
 **Procurement → Bypass Orders → Import Documents.**
@@ -199,6 +257,49 @@ The order that works: create any missing suppliers, set each project's company,
 then work through the documents. Approve them **one at a time**, checking each
 against the paper, because these are real historical balances and a mistake here
 becomes a wrong supplier statement.
+
+---
+
+## 9. Checking what a supplier is owed
+
+**Procurement → Suppliers**, then click the supplier.
+
+Their profile gathers what the system holds against them: purchase orders,
+delivery notes, invoices and their statuses. That is the place to answer "what
+have we had from them and what have we been billed for".
+
+Two things to carry with you:
+
+- **An invoice being captured does not mean it is paid.** Payment is recorded
+  separately, under Finance → Payments. An invoice sitting in the system with
+  no payment against it is outstanding, regardless of how it got there.
+- **A credit note reduces what is owed.** It is a separate document kind, and
+  outstanding figures exclude credit notes from what is payable rather than
+  adding them as another bill.
+
+For a figure across the whole project rather than one supplier, use the money
+view below.
+
+---
+
+## 10. The project's financial position
+
+**Procurement → External Procurement → Money position.**
+
+This is the money counterpart to Material position, built from the BOQ
+lifecycle: what has been committed, what has been invoiced, what has been paid,
+and what remains outstanding.
+
+**The one rule that matters here: the stages do not add up.** A rand that has
+been committed, invoiced and paid appears in all three. They are stages of the
+same money, not separate amounts, and adding them reports roughly three times
+the real spend. The system marks which figures must be kept apart for exactly
+this reason.
+
+Header-only invoices — captured with a total but no line items — are reported
+separately, because they cannot be attributed to BOQ items. A large
+header-only figure is a sign that invoices are being captured without their
+lines, which is worth fixing at the source.
 
 ---
 
