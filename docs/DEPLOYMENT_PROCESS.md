@@ -159,6 +159,35 @@ file cannot drift back silently — but no test can see your dashboard.
 
 ## Releasing PR #15 — the exact order
 
+> ### Where this release actually is, as at 2026-12-04 01:00 UTC
+>
+> **PR #15 was merged at 2026-12-03 22:55 UTC** (merge commit `1d0a776`, final
+> branch commit `c4bdd00`). So steps 1-5 below are partly history: the merge has
+> happened and **we are inside the Step 5 window** — frontend live, backend not.
+>
+> Verified against production, read-only, at 01:00 UTC:
+>
+> | Check | Result |
+> |---|---|
+> | Backend commit serving | `b518d6fc1e08` — the pre-PR-#15 build |
+> | `GET /health` | 200, `env=production`, `expects_migration=0088` |
+> | `GET /health/db` | `applied_migration=0088`, `migration_in_sync=true` |
+> | `GET /health/ready` | **404** — not deployed yet, exactly as predicted |
+> | `POST /material-requests/{id}/skip-email` | **404** — route absent |
+> | Frontend bundle | Vercel has shipped `c4bdd00`: the Skip Email button, the `skip-email` call and its 404 guard are all present and serving |
+>
+> So the window's cost is confirmed in the live system rather than assumed: the
+> button is visible, its route is absent, and the guard sentence is the one that
+> renders. **Nothing in production is broken by this state** — but the material
+> request that prompted the work is still stuck on step 3 until the backend
+> deploys, because the endpoint that unsticks it is in that build.
+>
+> One risk is now measured and gone: `main`'s Alembic head is **0088** and
+> production has 0088 applied, so the new Pre-Deploy Command migrates nothing on
+> this deploy. There is no schema change in this release at all.
+>
+> **Remaining actions: steps 1, 3, 6, 7, 8.** Step 5's merge is done.
+
 This release is the awkward one, because it **introduces** the health check it
 wants the platform to use. Getting the order wrong takes production down.
 
