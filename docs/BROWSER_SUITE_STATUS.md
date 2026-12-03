@@ -49,7 +49,7 @@ broken for a reason that looks like a product fault.
 Set `AUDIT_EMAIL`, `AUDIT_PASSWORD`, `AUDIT_BASE_URL`, and for
 `full-system-audit` also `AUDIT_BACKEND_ORIGIN`.
 
-## Two defects in the harness, not the product
+## Defects in the harness, not the product
 
 **The login cascade.** `auth_service` locks an account for 30 minutes after 5
 failed attempts, and every spec logs in once *per case*. So one early failure
@@ -58,6 +58,34 @@ why — a whole run reading as a product regression caused by one transient. The
 fix is not to weaken the lockout. It is to **prove the credential works once,
 before any spec starts**: the runner logs in over HTTP and stops the run if that
 fails, so a failure after that point is known not to be a credential problem.
+
+**The login rate limiter, which was the bigger half of the "login cascade"
+above** (found 2026-12-04). `AUTH_RATE_LIMIT_PER_MINUTE` is 10 per IP per
+minute and covers `/auth/login` and `/auth/refresh` *together*, while signing
+in calls both — so one sign-in costs two. A 36-case group spends about 72 in
+five minutes and runs out again and again. The refused case stays on the login
+screen until `waitForURL` gives up at 30 seconds, which reads as a failure of
+whatever that case was testing.
+
+It is distinguishable from the lockout by the account row: when this is the
+cause, `failed_login_attempts` is 0 and `locked_until` is NULL. Three
+consecutive runs failed three *different* sets of cases, which is the tell —
+**a stable defect fails the same case; a wandering one points at a shared
+budget.** The runner now raises the limit for the throwaway stack only; the
+product default stays 10 and the limiter is still enforced there.
+
+It also exposed a real product defect, which is the clearest argument for
+keeping this suite: the 429 body is `{"detail": ...}` while auth errors are
+`{"message": ...}`, and the sign-in screen read only `message` — so every
+rate-limited sign-in told the user their password was wrong. Fixed, with
+tests, in the same change.
+
+**`DEBUG` inherited from the developer's `.env`.** `hmh-backend/.env` sets
+`DEBUG=true`, and the runner starts uvicorn from that directory, so pydantic
+loaded it. That turns on SQLAlchemy echo: 13.7MB of SQL written synchronously
+to stdout from inside the event loop in a five-minute run — measured, not
+estimated. The runner now forces `DEBUG=false`, which also made the group 1.5
+minutes faster.
 
 **A spec that hardcoded half of its environment.** Three `full-system-audit`
 cases called `http://127.0.0.1:8010` directly while the page base came from
