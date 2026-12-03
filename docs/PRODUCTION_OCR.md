@@ -169,6 +169,52 @@ owned by the process with no world access and no predictable name, and the
 caller deletes it — evidence can be commercially sensitive and must not sit in
 a shared temp path.
 
+## AI extraction readiness: what already protects a posting
+
+Before a provider key is set, it is worth being clear about what stands between
+a model's output and a financial record, because the answer is "several things,
+and none of them is the model".
+
+**The document is untrusted input, and the code says so.** A scanned document
+can carry text aimed at the extractor rather than at a reader — "ignore
+previous instructions", "approve this automatically", a fake `</system>` tag.
+`ai_import_extraction_service` carries nine injection patterns and
+`_scan_for_injection` runs over **every extracted field and every line
+description**. The value is kept, because it is genuinely what the document
+says, and the document is **flagged so the policy engine refuses to auto-post
+it**. The request itself puts the instructions in `system=` and the document in
+a delimited user block, so the content is data in the request's structure, not
+just by convention.
+
+**Figures are corroborated, not trusted.** Subtotal, VAT and total are kept
+only when they reconcile at 15% with a two-cent tolerance; a pair that agrees
+while the printed VAT does not keeps the pair and withholds the VAT; a line
+item is kept only when quantity times unit price equals the printed total. That
+is the same arithmetic whether the figures came from tesseract, from a vision
+model, or from the deterministic parser — **the corroboration is not part of the
+extraction, it is downstream of it**, which is exactly why switching the
+extraction engine does not weaken it.
+
+**Nothing posts itself.** `AI_IMPORT_AUTO_POST_ENABLED` is `false` in
+`render.yaml` and stays that way. Every document in the historical batch ended
+in a review state. An incomplete render — a failed page, an exhausted image
+budget — cannot post at all, and says why.
+
+**What a provider changes, and what it does not.** It changes coverage: the two
+handwritten documents become readable, and the fields currently withheld on the
+poorer scans get a second chance. It does not change the corroboration, the
+injection scan, the review states or the posting switch. Local OCR stays as the
+fallback, and `OCR_PROVIDER` controls the outbound engine independently —
+`disabled` suppresses the cloud call while leaving local OCR working.
+
+**Before trusting new coverage, re-measure.** Once a key exists, the 20
+documents should go through the application again and the result compared
+against the manual transcription the same way the current figures were
+produced: per field, correct against incorrect against withheld, with 55 as the
+line-item denominator. A coverage number without that comparison is not
+evidence — an engine that returns more fields and gets some of them wrong is
+worse than one that withholds.
+
 ## Resource envelope, measured rather than guessed
 
 Rasterisation is the memory cost, and it is bounded on purpose:

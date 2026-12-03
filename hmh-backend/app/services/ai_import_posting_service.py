@@ -310,13 +310,18 @@ def _legacy_note(document: AIImportDocument, payload: DocumentExtractionPayload)
     # The material text, because the matcher reads this field and the
     # cross-reference is routinely inside it.
     #
-    # invoice_delivery_link_service scores an explicit cross-reference at 0.60
-    # against a 0.75 threshold -- and every other signal together comes to
-    # 0.45, so **without a reference no pair can ever be proposed**. On the
-    # delivery side it looks in `comments`; on the invoice side in `notes`.
-    # Both were getting provenance text and nothing else, so the reference was
-    # extracted, stored on the import document, and then not carried to the one
-    # place that would have used it.
+    # invoice_delivery_link_service proposes any pair scoring at least
+    # PROPOSE_THRESHOLD, which is 0.15 -- so a same-day pair reaches that on
+    # timing alone and *is* proposed without any reference. What a reference
+    # changes is the strength and the outcome: it sets `explicit`, which is the
+    # one thing that lets a link be **auto-confirmed** rather than left as a
+    # weak suggestion for somebody to read. Without it the client's invoice and
+    # its delivery note sat at 0.2 as a PROPOSED pair among others; with it they
+    # are CONFIRMED at 0.90. On the delivery side the matcher looks in
+    # `comments`; on the invoice side in `notes`. Both were getting provenance
+    # text and nothing else, so the reference was extracted, stored on the
+    # import document, and then not carried to the one place that would have
+    # used it.
     #
     # The case this exists for is in the client's own batch: a tax invoice
     # whose delivery-note number appears *inside a line description* rather

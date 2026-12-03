@@ -312,14 +312,33 @@ def test_line_item_matches_catalogue_by_name(db):
 
 
 def test_line_item_matches_through_a_supplier_alias(db):
-    from app.models.item import ItemAlias
+    from sqlalchemy import text as sql_text
 
     item = make_item(db, name="Cement 42.5N 50kg bag", unit="bag")
-    db.add(ItemAlias(
-        item_id=uuid.UUID(item["id"]),
-        alias_name="PPC SUREBUILD 50KG",
-        created_at=datetime.now(timezone.utc),
-    ))
+    # Inserted with raw SQL, not through the ORM, and that is the finding
+    # rather than a preference.
+    #
+    # `item_aliases` carries a legacy `alias` column that is NOT NULL with no
+    # default, and the model does not declare it -- so the ORM physically
+    # cannot supply a value and every insert fails against the real schema.
+    # It passed for years because `create_all()` builds this table from the
+    # model, so the column is absent from the test database. No service writes
+    # this table, which is why nothing in production has hit it yet; the
+    # moment a feature does, it will. See
+    # tests/test_model_migration_parity.py, which now names it.
+    db.execute(
+        sql_text(
+            "INSERT INTO item_aliases (id, item_id, alias, alias_name, created_at) "
+            "VALUES (:id, :item_id, :alias, :alias_name, :created_at)"
+        ),
+        {
+            "id": uuid.uuid4(),
+            "item_id": uuid.UUID(item["id"]),
+            "alias": "PPC SUREBUILD 50KG",
+            "alias_name": "PPC SUREBUILD 50KG",
+            "created_at": datetime.now(timezone.utc),
+        },
+    )
     db.flush()
 
     payload = _payload(delivery_note("Acme", description="PPC SUREBUILD 50KG"))

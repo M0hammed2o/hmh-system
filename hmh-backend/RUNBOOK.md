@@ -105,7 +105,26 @@ step, which is why nothing here does it. When you decide to:
    stdout, so any deploy that ran it put the value in Render's log. Those logs
    are the second place the old password lives; rotating without clearing or
    expiring them leaves it readable.
-5. **Tell anyone who signs in with it.** There is one owner account and the
+5. **Revoking existing sessions is not supported, and this is the honest
+   position.** Access and refresh tokens are stateless JWTs: `create_refresh_token`
+   signs a payload and nothing records it, so there is no list to revoke from
+   and no per-user token version to bump. A token issued with the old password
+   stays valid until it expires.
+
+   The only lever that invalidates tokens is rotating `SECRET_KEY`, and it is
+   blunt: it signs out **every user on the system at once**, not just the
+   account being rotated. Whether that is worth doing depends on whether you
+   believe the password was used. If you do, rotate `SECRET_KEY` in the same
+   maintenance window and expect everyone to sign in again. If you do not,
+   change the password and let the outstanding tokens expire — and shorten
+   `ACCESS_TOKEN_EXPIRE_MINUTES` / `REFRESH_TOKEN_EXPIRE_DAYS` first if the
+   current window is longer than you are comfortable with.
+
+   Per-session revocation would need a token identifier recorded server side,
+   or a `token_version` on the user that the dependency checks. Neither exists;
+   adding one is a feature, not part of this rotation.
+
+6. **Tell anyone who signs in with it.** There is one owner account and the
    browser audit suite authenticates as it — the suite takes its credential
    from `AUDIT_PASSWORD`, so that environment variable needs the new value
    too.

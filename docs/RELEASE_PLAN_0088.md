@@ -81,95 +81,132 @@ If Render auto-deploy is on and tracking `main`, merging PR #12 starts step 2 by
 itself. Confirm which, because the skew earlier the same day means the answer is
 not obvious.
 
-## Rollback — corrected, and tested
+## Rollback — a revert build, not a stamp
 
-An earlier version of this document said the previous code "runs against the
-0088 schema unchanged, because the schema is additive". **That is wrong, and
-testing it is what showed why.**
-
-`startCommand` is `alembic upgrade head && uvicorn`. Run the *old* code against
-a database at 0088 and Alembic cannot resolve the revision the database is
-stamped with, because `0088` does not exist in the old code's `versions/`
-directory:
+An earlier version of this document said the previous release runs against the
+0088 schema unchanged because the schema is additive. **That is wrong**, and
+testing it is what showed why. `startCommand` is
+`alembic upgrade head && uvicorn`, so running the old code against a 0088
+database gives:
 
 ```
 ERROR [alembic.util.messaging] Can't locate revision identified by '0088'
 FAILED: Can't locate revision identified by '0088'
 ```
 
-The `&&` means `uvicorn` never starts. **Redeploying the previous release
-against a 0088 database does not degrade — it fails to boot.** Additive schema
-changes say nothing about this, because the obstacle is the version table, not
-the columns.
+and `uvicorn` never starts. Additive columns are irrelevant; the obstacle is the
+version table.
 
-### The tested rollback
+The obvious workaround — `alembic stamp 0085`, then deploy the old image — does
+work mechanically, and it was tested end to end. **It is not the recommended
+rollback**, for three reasons that matter more than the mechanics:
 
-Three steps, in this order. Verified end to end on a disposable copy at 0088:
+1. **It makes the recorded revision lie.** The database would say 0085 while
+   physically carrying 0088's table and columns. Every later decision made from
+   that row — a migration run, a health check, an engineer reading it at two in
+   the morning — starts from a false premise. `/health/db`'s new
+   `migration_in_sync` flag would read "in sync" and be wrong.
+2. **It silently drops the company-access enforcement.**
+   `users.company_scope` defaults to `ALL_COMPANIES` at the column level, and
+   the narrowing lives in the new `create_user`. The old build does not have
+   it, so every account created while rolled back gets group-wide access.
+3. **It silently drops credit-note accounting.** The old build has no knowledge
+   of `credit_note_allocations`, so an invoice part-credited after the upgrade
+   reads at its full value on every screen. That overstates what is owed, which
+   is the safer direction, but it is still a financial figure that moves because
+   of a deployment.
 
-1. **Stamp the version back, using the *new* code or image.** Only the new code
-   can resolve 0088, so only it can rewrite the marker:
+So the stamp is retained below only as a last resort, and the normal path is a
+build that rolls the behaviour back while keeping everything else.
+
+### The recommended rollback: a revert build
+
+A build that reverts the *application change* and keeps the *migration
+awareness*. It deploys forward, like any other release, which is why nothing
+about it is special or risky.
+
+1. **Branch from the released commit**, not from an older one:
 
    ```
-   alembic stamp 0085
+   git switch -c revert/<what> <released-commit>
    ```
 
-   This touches no tables. It writes one row in `alembic_version`.
+2. **Revert only the commits that caused the problem.**
 
-2. **Deploy the previous release.** Its `alembic upgrade head` now sees 0085,
-   which *is* its head, so the release step is a no-op and exits 0 — confirmed,
-   exit code 0 — and `uvicorn` starts.
+   ```
+   git revert --no-commit <bad-commit> [...]
+   git commit
+   ```
 
-3. **Leave the 0086–0088 objects in place.** `credit_note_allocations`,
-   `invoices.credit_reason`, `invoices.involves_stock_return` and
-   `users.company_scope` all stay. The old code does not reference them, and
-   every one is safe for inserts that omit it:
+3. **Leave `hmh-backend/alembic/versions/` alone.** This is the whole point. The
+   build still contains 0086, 0087 and 0088, so `alembic upgrade head` resolves
+   the revision the database is stamped with and exits as a no-op. The app
+   boots. If a revert touches a migration file, stop and reconsider: a schema
+   change that has run in production is not something a revert can undo.
 
-   | Column | Nullable | Default |
-   |---|---|---|
-   | `invoices.credit_reason` | yes | none |
-   | `invoices.involves_stock_return` | no | `false` |
-   | `users.company_scope` | no | `'ALL_COMPANIES'` |
+4. **Keep the parts that protect the business.** Unless the fault *is* in one of
+   them, a revert must not remove:
+   - `create_user`'s explicit company scoping, or the worker's boundary
+     re-check — otherwise the rollback re-opens an access hole;
+   - the credit-note allocation reads in `outstanding_on_invoice`, the
+     dashboard, the analytics summary and BOQ reporting — otherwise a liability
+     figure changes because of a deploy.
+   Reverting a whole release wholesale is what takes those out; reverting the
+   specific commit does not.
 
-Rolling forward again is `alembic upgrade head` with the new code, which
-re-applies nothing: 0086–0088 are guarded by `IF NOT EXISTS` and
-`pg_constraint` checks, so they find their work already done.
+5. **Deploy it the normal way**, backend first, then read `/health/db` and
+   confirm `applied_migration` is still `0088` and `migration_in_sync` is true.
+   Then the frontend.
 
-### Two consequences of rolling back that the schema does not prevent
+What this buys: the version row stays true, migrations stay resolvable in both
+directions, access control and credit accounting keep working, and the rollback
+is reviewable as a diff rather than as an operational procedure performed under
+pressure.
 
-Both were asked about directly and both are real:
+What it costs: one build and one deploy, and someone has to decide *which*
+commits to revert. That decision is the work, and it is better made in a pull
+request than at a terminal.
 
-- **The old code re-opens the company-access default.** `users.company_scope`
-  defaults to `'ALL_COMPANIES'` at the column level, and the narrowing lives in
-  the new `create_user` — not in the schema. So an account created while rolled
-  back gets group-wide access, exactly as before this release. **Any account
-  created during a rollback window needs reviewing afterwards**, and the review
-  endpoint this release adds is what finds them.
-- **The old code reads a credited invoice as fully outstanding.** It has no
-  knowledge of `credit_note_allocations`, so an invoice part-credited after the
-  upgrade reads at its full value on the invoice screen and the dashboard. That
-  **overstates** what is owed rather than understating it, which is the safer
-  direction, but a figure that moves when the application rolls back needs
-  saying out loud. Credit notes captured before this release still net the old
-  way, through `credits_invoice_id`, which the old code does read.
+**Tag the release** so there is an unambiguous thing to branch from:
 
-### Not the rollback
+```
+git tag -a release/0088-<date> -m "..." <released-commit>
+git push origin release/0088-<date>
+```
 
-- **`alembic downgrade 0085` is not it.** It works on a disposable copy and it
-  **drops `credit_note_allocations`**, destroying every credit allocation
-  recorded since the upgrade. It also cannot be run by the old code at all,
-  for the same reason step 1 exists. Development tool only.
-- **Point-in-time recovery is the last resort**, not the first. It discards
-  everything written since the restore point, so it is for a *data* problem,
-  not a code problem. Which is why step 1 of the deployment is a backup.
+### Last resort: the stamp, and what you accept by using it
+
+Only when a genuinely older image must run — no build is possible, or the fault
+is in code that cannot be reverted selectively — and only with the three
+consequences above accepted in writing:
+
+1. `alembic stamp 0085` using the **new** code or image. Only it can resolve
+   0088. It touches no tables.
+2. Deploy the previous release. Its release step sees its own head, no-ops and
+   exits 0. Verified, exit code 0.
+3. Afterwards: **review every account created during the window** through
+   `GET /api/v1/company-access/review`, and re-stamp forward
+   (`alembic stamp 0088`) the moment the newer build returns, so the recorded
+   revision stops lying.
+
+### Never
+
+- **`alembic downgrade 0085` in production.** It works on a disposable copy and
+  it **drops `credit_note_allocations`**, destroying every credit allocation
+  recorded since the upgrade. Development tool only.
+- **Changing the recorded revision as routine recovery.** See above: it is a
+  last resort with named consequences, not a step in a runbook.
+- **Point-in-time recovery for a code problem.** It discards everything written
+  since the restore point. It is for a data problem, which is why step 1 of the
+  deployment is a backup.
 
 ### PostgreSQL version
 
-`0087` and `0088` both use `UNIQUE … NULLS NOT DISTINCT`, which needs
-PostgreSQL 15 or later. That is **already proven for this database** rather
-than assumed: migration **0084 uses the same syntax and is applied in
-production** — the production database is at 0085 — so had the server been
-older, 0084 would have failed when it ran. `0069` uses it too. No new version
-requirement is introduced by this release.
+`0087` and `0088` use `UNIQUE … NULLS NOT DISTINCT`, which needs PostgreSQL 15
+or later. That is **already proven for this database** rather than assumed:
+migration `0084` uses the same syntax and is applied in production, so an older
+server would have failed when 0084 ran. `0069` uses it too. No new version
+requirement is introduced.
 
 ## What could go wrong, and what it would look like
 

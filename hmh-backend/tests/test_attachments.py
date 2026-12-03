@@ -20,6 +20,8 @@ Tests:
 
 import io
 import uuid
+
+from app.core.config import settings
 import pytest
 from datetime import datetime, timezone
 from fastapi.testclient import TestClient
@@ -179,13 +181,21 @@ def test_upload_rejected_blocked_extension(db, client):
     assert r.status_code == 415, r.text
 
 
-def test_upload_rejected_oversize(db, client):
+def test_upload_rejected_oversize(db, client, monkeypatch):
     """Files exceeding MAX_UPLOAD_SIZE_MB must be rejected with HTTP 413."""
     user  = make_user(db, role="OFFICE_USER")
     token = login(client, user["email"], user["password"])
     sup   = make_supplier(db)
 
-    big = io.BytesIO(b"A" * (6 * 1024 * 1024))   # 6 MB > 5 MB limit
+    # The limit is set here rather than inherited.
+    #
+    # This test used to read whichever value the developer's .env happened to
+    # hold, and its comment claimed a 5 MB limit. The shipped default is
+    # **20 MB** (config.py), so on a clean checkout -- and in CI -- a 6 MB
+    # upload is accepted and this asserted a cap that production does not
+    # impose. Found by running the suite against a worktree with no .env.
+    monkeypatch.setattr(settings, "MAX_UPLOAD_SIZE_MB", 5, raising=False)
+    big = io.BytesIO(b"A" * (6 * 1024 * 1024))   # 6 MB, over the 5 MB set above
     files = {
         "file":            ("big.png", big, "image/png"),
         "entity_type":     (None, "SUPPLIER"),

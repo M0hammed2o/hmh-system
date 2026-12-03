@@ -73,6 +73,12 @@ def _create_payment(client, tok, project_id, invoice_id, amount, method=None, lo
         "payment_type": "SUPPLIER",
         "amount_paid":  amount,
         "invoice_id":   invoice_id,
+        # Required, and it always was: `payments.payment_date` has been NOT NULL
+        # since migration 0001. The model said otherwise, so a create_all()
+        # test database accepted a payment without one while production
+        # returned a 500 -- which is why these tests passed for so long while
+        # the payments screen was broken for anybody who left the date blank.
+        "payment_date": "2026-06-15",
     }
     if method:    body["payment_method"] = method
     if lot_id:    body["lot_id"]         = lot_id

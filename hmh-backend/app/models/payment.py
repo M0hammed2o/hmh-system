@@ -41,7 +41,13 @@ class Payment(TimestampMixin, Base):
         nullable=False,
     )
     payment_reference: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
-    payment_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    # NOT NULL since migration 0001, and this said otherwise -- so every test
+    # database, built by create_all() from these models, accepted a payment
+    # with no date while production rejected it. The whole suite passed and the
+    # payments endpoint returned a 500 on any payment submitted without a date.
+    # The database is right: reconciliation, statements and ageing all key off
+    # this, and a payment with no date cannot be placed in time.
+    payment_date: Mapped[date] = mapped_column(Date, nullable=False)
     amount_paid: Mapped[float] = mapped_column(Numeric(14, 2), nullable=False)
     # Legacy column from migration 0001 (NOT NULL until migration 0009).
     # Always populate alongside amount_paid to keep both columns consistent.

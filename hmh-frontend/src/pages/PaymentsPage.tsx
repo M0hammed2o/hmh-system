@@ -569,8 +569,28 @@ function CapturePaymentModal({
           />
         </div>
         <div className="space-y-2">
-          <Label>Payment Date</Label>
-          <Input type="date" value={form.payment_date ?? ""} onChange={(e) => setForm({ ...form, payment_date: e.target.value || null })} />
+          {/*
+            Required, because the column is.
+
+            `payments.payment_date` has been NOT NULL since migration 0001.
+            This field sent null when left blank and the API accepted it, so
+            the request reached the insert and came back a 500 -- and the user
+            saw a failure with no explanation after typing everything else.
+            The server refuses it in words now; this stops them getting that
+            far, and says why rather than only marking the field.
+          */}
+          <Label htmlFor="payment-date">Payment Date *</Label>
+          <Input
+            id="payment-date"
+            type="date"
+            required
+            value={form.payment_date ?? ""}
+            onChange={(e) => setForm({ ...form, payment_date: e.target.value || null })}
+          />
+          <p className="text-xs text-muted-foreground">
+            The date the money moved. Reconciliation, supplier statements and
+            ageing are all worked out from it.
+          </p>
         </div>
         {error && <p className="text-sm text-destructive bg-destructive/10 border border-destructive/20 rounded-lg px-3 py-2">{error}</p>}
         <div className="flex gap-2 pt-1">
