@@ -1,9 +1,28 @@
 # The browser suite: what runs, what does not, and exactly why
 
-**2026-12-02.** Eight Playwright specs, 64 cases, run against a throwaway
-database on a local stack. This file exists because "ten cases are not runnable"
-is not a useful statement on its own — it does not say what they need, or
-whether supplying it would mean inventing records.
+**2026-12-02, updated 2026-12-03.** Nine Playwright specs, 68 cases, run
+against a throwaway database on a local stack. This file exists because "ten
+cases are not runnable" is not a useful statement on its own — it does not say
+what they need, or whether supplying it would mean inventing records.
+
+**58 of the 68 are runnable**, and the ten that are not are all in
+`full-system-audit`, all wanting a fixture no committed seeder provides; the
+section below says exactly what, and that none of it is client data.
+
+What has actually been observed, rather than inferred: the 54 pre-existing
+runnable cases passed on **2026-12-02**, and the four `mr-email` cases passed on
+**2026-12-03**. The later change touched `ProcurementPage.tsx`, which the
+`pending-charges` spec also loads, so that group is re-run after any change to
+it rather than assumed — a passing count from yesterday is evidence about
+yesterday's code.
+
+The `mr-email` group added on 2026-12-03 earned its place immediately: it
+failed 2 of 4 and the failure was a real defect the API tests could not see.
+Skipping the supplier email completed step 3 and left step 4 `WAITING`, and the
+pipeline hides its quote entry box while a step is `WAITING` — so the request
+moved off step 3 and still offered no way to record the quotation, which is the
+whole point of skipping. The API test asserted `current_step > 3`, which was
+true. **That is the argument for keeping a browser suite at all.**
 
 ## How to run it
 
@@ -16,6 +35,7 @@ in groups, each against a freshly rebuilt `hmh_audit`:
 | Group | Specs | Cases | Seeders |
 |---|---|---|---|
 | procurement | external-procurement, money-position, batch-review, pending-charges | 36 | `seed_external_procurement_audit`, `seed_mixed_batch_demo` |
+| mr-email | skip-supplier-email | 4 | `seed_procurement_demo` |
 | fuel | fuel-storage-manage | 11 | `seed_fuel_storage_audit` |
 | vehicle | vehicle-cost-delete, cost-editing | 7 | `seed_vehicle_cost_audit` |
 | full-system | full-system-audit | 10 | **none yet** — see below |
