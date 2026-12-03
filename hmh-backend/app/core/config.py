@@ -163,7 +163,18 @@ class Settings(BaseSettings):
     FRONTEND_BASE_URL: str = ""
 
     # Rate limiting
+    #
+    # RATE_LIMIT_PER_MINUTE is NOT IMPLEMENTED. There is no general per-request
+    # limiter; only /auth/login, /auth/refresh and the OCR endpoints are
+    # limited. It is left declared so that a deployment already setting it does
+    # not fail to start, but setting it has no effect. Do not add it to a new
+    # environment expecting it to do something.
     RATE_LIMIT_PER_MINUTE: int = 100
+    # Applies to /auth/login and /auth/refresh together, per IP, per minute.
+    # The sign-in flow uses both, so one person signing in costs two. Behind a
+    # single NATed office address this is a whole-company budget, not a
+    # per-person one: at 10 it runs out after about five people in the same
+    # minute, and each of them is refused with a 429.
     AUTH_RATE_LIMIT_PER_MINUTE: int = 10
 
     # WhatsApp Cloud API
