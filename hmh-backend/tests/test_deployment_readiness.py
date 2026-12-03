@@ -195,8 +195,11 @@ def test_a_failed_read_does_not_cancel_a_good_reading(monkeypatch):
         raise RuntimeError("connection pool exhausted")
 
     monkeypatch.setattr(health, "_read_applied_revision", _boom)
-    # Well past the 60s cache, so a refresh is genuinely attempted.
-    later = health.schema_state(now=2000.0)
+    # Past the 60s cache so a refresh is genuinely attempted, but inside the
+    # 10-minute staleness window -- a blip, not an outage. The window itself is
+    # covered by test_a_good_reading_expires_during_a_sustained_outage, which
+    # is the bound on this rule rather than an exception to it.
+    later = health.schema_state(now=1000.0 + 120.0)
 
     assert calls, "the refresh must actually have been attempted"
     assert later["migration_in_sync"] is True, (
@@ -347,4 +350,136 @@ def test_the_blueprint_says_it_is_not_synced():
     assert re.search(r"NOT SYNCED TO THE RUNNING SERVICE", text), (
         "render.yaml must state that it is not applied automatically, or the "
         "next person will trust it the way the last one did"
+    )
+
+
+# ── Sustained outage: a good reading must not be good for ever ──────────────
+
+def test_a_good_reading_expires_during_a_sustained_outage(monkeypatch):
+    """
+    The bound on rule 2.
+
+    Keeping a good reading through a failed read is what stops a database blip
+    from failing the health check and restarting the service onto the same sick
+    database. Without a limit, though, that same rule lets a *sustained* outage
+    keep the gate open indefinitely -- answering 200 an hour in, on the
+    strength of a reading nobody can confirm any longer. At some point "the
+    schema matched ten minutes ago" stops being evidence about now.
+    """
+    _set_applied_revision(health.EXPECTED_MIGRATION_HEAD)
+    assert health.schema_state(now=1000.0)["migration_in_sync"] is True
+
+    monkeypatch.setattr(
+        health, "_read_applied_revision",
+        lambda: (_ for _ in ()).throw(RuntimeError("database is down")),
+    )
+
+    # Inside the window, the good reading still stands -- that is rule 2.
+    riding_it_out = health.schema_state(now=1000.0 + 300.0)
+    assert riding_it_out["migration_in_sync"] is True, (
+        "a five-minute outage must not fail the health check"
+    )
+
+    # Past it, the gate closes even though the last reading agreed.
+    stale = health.schema_state(now=1000.0 + health._SCHEMA_MAX_STALENESS_SECONDS + 1)
+    assert stale["migration_in_sync"] is False, (
+        "a good reading must not stay valid for ever while the database is "
+        "unreachable"
+    )
+    assert "cannot be confirmed now" in stale["reason"]
+    assert "database is down" in stale["last_read_error"]
+    # The agreeing revision is still reported -- the gate closed for staleness,
+    # not because anything disagreed.
+    assert stale["applied_migration"] == health.EXPECTED_MIGRATION_HEAD
+
+
+def test_recovery_is_immediate_once_the_database_answers_again():
+    """
+    The other half: closing the gate must not latch. As soon as a read
+    succeeds the build is ready again, with no restart and no cooldown.
+    """
+    _set_applied_revision(health.EXPECTED_MIGRATION_HEAD)
+    health.schema_state(now=1000.0)
+
+    real = health._read_applied_revision
+    health._read_applied_revision = lambda: (_ for _ in ()).throw(RuntimeError("down"))
+    try:
+        gone = health.schema_state(now=1000.0 + health._SCHEMA_MAX_STALENESS_SECONDS + 1)
+        assert gone["migration_in_sync"] is False
+    finally:
+        health._read_applied_revision = real
+
+    back = health.schema_state(now=1000.0 + health._SCHEMA_MAX_STALENESS_SECONDS + 120)
+    assert back["migration_in_sync"] is True, (
+        "the first successful read must restore readiness immediately"
+    )
+    assert back["last_read_error"] is None
+    assert back["confirmed_age_seconds"] == 0.0
+
+
+def test_the_two_ages_are_reported_separately():
+    """
+    `reading_age_seconds` is the last attempt; `confirmed_age_seconds` is the
+    last reading that actually succeeded. They diverge exactly when the
+    database is unreachable, which is when an operator needs to tell "checked
+    recently and fine" from "checked recently and failing".
+    """
+    _set_applied_revision(health.EXPECTED_MIGRATION_HEAD)
+    health.schema_state(now=1000.0)
+
+    real = health._read_applied_revision
+    health._read_applied_revision = lambda: (_ for _ in ()).throw(RuntimeError("down"))
+    try:
+        state = health.schema_state(now=1000.0 + 120.0)
+    finally:
+        health._read_applied_revision = real
+
+    assert state["reading_age_seconds"] == 0.0, "the attempt was just made"
+    assert state["confirmed_age_seconds"] == 120.0, "but it last succeeded 120s ago"
+    assert state["migration_in_sync"] is True, "still inside the staleness window"
+
+
+def test_the_documented_staleness_window_is_the_real_one():
+    assert health._SCHEMA_MAX_STALENESS_SECONDS == 600.0
+    assert "10 minutes" in health.schema_state.__doc__
+
+
+def test_liveness_readiness_and_ordinary_requests_are_three_different_things(client):
+    """
+    The distinction, pinned so a later change cannot quietly collapse it.
+
+    - `/health` is **liveness**: the process is up. No database call at all, so
+      an exhausted pool cannot take it down and trigger a restart on top of the
+      original problem. It answered "ok" throughout the 2026-12-03 incident,
+      which is correct for what it measures.
+    - `/health/ready` is **deployment readiness**: this build's schema
+      expectation against the database's actual revision.
+    - **Ordinary requests are gated by neither.** A request against a wrong
+      schema still fails. The protection is indirect and it is the right shape:
+      the platform routes traffic only to instances whose health check passes,
+      so an incompatible build never takes traffic in the first place.
+    """
+    _set_applied_revision("0082")
+    health.reset_schema_cache()
+
+    live = client.get("/health")
+    assert live.status_code == 200
+    assert live.json()["data"]["status"] == "ok", (
+        "liveness must not depend on the schema -- it reports whether the "
+        "process is serving, and it is"
+    )
+    assert "applied_migration" not in live.json()["data"], (
+        "/health must not read the database; reporting the applied revision "
+        "would mean it had"
+    )
+
+    ready = client.get("/health/ready")
+    assert ready.status_code == 503, "readiness must fail on the same instance"
+
+    # And an ordinary route is unaffected by the gate: still reachable, still
+    # answering its own way (401 without credentials, not 503).
+    ordinary = client.get("/api/v1/suppliers/")
+    assert ordinary.status_code != 503, (
+        "the readiness gate must not start refusing application traffic -- "
+        "that is the platform's job via the health check, not the app's"
     )

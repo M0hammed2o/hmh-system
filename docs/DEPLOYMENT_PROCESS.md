@@ -157,6 +157,107 @@ file cannot drift back silently — but no test can see your dashboard.
 
 ---
 
+## Releasing PR #15 — the exact order
+
+This release is the awkward one, because it **introduces** the health check it
+wants the platform to use. Getting the order wrong takes production down.
+
+> **The trap.** `/health/ready` does not exist on the release currently running.
+> Point the Health Check Path at it *before* deploying, and the live service
+> starts failing its own health check immediately — on a build that is working
+> fine. Render then treats a healthy service as unhealthy.
+>
+> **So the health check path is changed last, after the build that serves it is
+> live and answering.**
+
+The service is dashboard-managed on a paid Starter instance, so pre-deploy
+commands are available.
+
+### Step 1 — set the Pre-Deploy Command (safe to do now)
+
+```
+alembic upgrade head
+```
+
+Affects the *next* deploy only; nothing changes about the running service. On
+this deploy it is a no-op, because production is already at 0088 — which is the
+best possible first outing for it.
+
+### Step 2 — leave the Health Check Path alone
+
+It stays `/health` for now. Changing it here is the trap above.
+
+### Step 3 — confirm the Start Command
+
+It should already be exactly:
+
+```
+uvicorn main:app --host 0.0.0.0 --port $PORT
+```
+
+No change is expected. **Do not** add `alembic upgrade head &&` to it — step 1
+is where migrations now live.
+
+### Step 4 — leave Auto-Deploy off
+
+Still off, deliberately, until the release automation exists. The backend must
+be able to go first, and auto-deploy would race the frontend it has to precede.
+
+### Step 5 — merge PR #15, then deploy the backend immediately
+
+Merging ships the frontend at once via Vercel. The backend does not ship until
+you deploy it, and Render deploys from `main`, so the merge has to come first.
+**That window is unavoidable; it is bounded by how fast you start the backend
+deploy.**
+
+What the window actually costs, which is little:
+
+- The **Skip Email** button is visible and its route is not there yet. Pressing
+  it changes nothing and shows: *"Skipping the supplier email is not available
+  on the server yet — it arrives with the next backend deployment. Nothing has
+  been changed."* A 404 or 405 is turned into that sentence specifically so this
+  window is safe rather than confusing.
+- The **company access panel** silently renders nothing, because it treats a
+  404 as "nothing to show".
+- Everything already in production is untouched. This release adds routes; it
+  changes no existing one.
+
+### Step 6 — verify the new build before changing the health check
+
+```bash
+curl -s https://hmh-backend-uhzu.onrender.com/health/ready
+```
+
+Expect **200** with `"migration_in_sync": true` and the new commit. If this 404s,
+the backend has not finished deploying — **wait**. If it 503s, read the reason;
+do not proceed.
+
+### Step 7 — now switch the Health Check Path
+
+```
+/health/ready
+```
+
+Safe only now, because the running build serves it. From here on, a build whose
+migrations have not run never becomes healthy.
+
+### Step 8 — confirm nothing broke
+
+```bash
+curl -s https://hmh-backend-uhzu.onrender.com/health      # liveness, commit
+curl -s https://hmh-backend-uhzu.onrender.com/health/db   # applied revision
+```
+
+Then press **Skip Email** on a test request and confirm it moves to step 4.
+
+### If step 7 goes wrong
+
+Set the Health Check Path back to `/health`. It is a dashboard field, takes
+effect immediately, and needs no deploy. That is the entire rollback for this
+step, which is why it is last.
+
+---
+
 ## The gate, and what it does not cover
 
 `GET /health/ready` returns **503** whenever the applied Alembic revision is not

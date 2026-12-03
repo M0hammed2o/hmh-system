@@ -154,10 +154,23 @@ _SCHEMA_TTL_SECONDS = 60.0
 # quickly, but not per-request, so a database that is down is not hammered by
 # the platform's health probe.
 _SCHEMA_RETRY_FLOOR_SECONDS = 5.0
+# How long a good reading may go unconfirmed before the gate closes anyway.
+#
+# A failed read deliberately does not cancel a good one, so a database blip does
+# not fail the health check and trigger a restart onto the same sick database.
+# Left there, though, that means a *sustained* outage keeps the last good
+# reading valid for ever: the gate would keep answering 200 an hour into an
+# outage, on the strength of a reading nobody can confirm any more.
+#
+# So a good reading expires. Ten minutes is well past any blip, restart or
+# failover worth riding out, and well short of "indefinitely". Recovery is
+# immediate: the first successful read makes it current again.
+_SCHEMA_MAX_STALENESS_SECONDS = 600.0
 
 _schema_lock = threading.Lock()
-_schema_checked_at: float = 0.0
+_schema_checked_at: float = 0.0      # last *attempt*, successful or not
 _schema_applied: Optional[str] = None  # last *successful* reading, or None
+_schema_applied_at: float = 0.0      # when that successful reading was taken
 _schema_last_error: Optional[str] = None
 # Whether the verdict has been written to the log yet. Logged once, from the
 # first real reading, rather than from a startup hook: the platform probes the
@@ -187,11 +200,12 @@ def _read_applied_revision() -> str:
 
 def reset_schema_cache() -> None:
     """Drop the cached reading. For tests; never called by application code."""
-    global _schema_checked_at, _schema_applied, _schema_last_error
-    global _schema_verdict_logged
+    global _schema_checked_at, _schema_applied, _schema_applied_at
+    global _schema_last_error, _schema_verdict_logged
     with _schema_lock:
         _schema_checked_at = 0.0
         _schema_applied = None
+        _schema_applied_at = 0.0
         _schema_last_error = None
         _schema_verdict_logged = False
 
@@ -218,10 +232,17 @@ def schema_state(*, now: Optional[float] = None) -> dict:
        fail-closed direction: a build that cannot confirm its schema does not
        take traffic.
 
+    4. **A good reading expires after 10 minutes.** Rule 2 on its own would let
+       a sustained outage keep the gate open for ever, answering 200 an hour in
+       on the strength of a reading nobody can confirm any more. Riding out a
+       blip is the point; riding out an outage is not. Recovery is immediate --
+       the first successful read makes the reading current again.
+
     Returns the applied and expected revisions, whether they agree, and the
     reason when they do not.
     """
-    global _schema_checked_at, _schema_applied, _schema_last_error
+    global _schema_checked_at, _schema_applied, _schema_applied_at
+    global _schema_last_error
 
     moment = time.monotonic() if now is None else now
 
@@ -240,12 +261,17 @@ def schema_state(*, now: Optional[float] = None) -> dict:
                 _schema_last_error = f"{type(exc).__name__}: {exc}"[:200]
             else:
                 _schema_applied = applied_now
+                _schema_applied_at = moment
                 _schema_last_error = None
             _schema_checked_at = moment
 
         applied = _schema_applied
+        applied_at = _schema_applied_at
         last_error = _schema_last_error
         checked_age = moment - _schema_checked_at
+
+    # How long since the reading we are about to answer from was actually taken.
+    confirmed_age = (moment - applied_at) if applied is not None else None
 
     if applied is None:
         reason = (
@@ -262,6 +288,20 @@ def schema_state(*, now: Optional[float] = None) -> dict:
             f"`alembic upgrade head` against this database before serving "
             f"traffic from this build."
         )
+        in_sync = False
+    elif confirmed_age is not None and confirmed_age >= _SCHEMA_MAX_STALENESS_SECONDS:
+        # The reading agreed, and it is too old to answer from.
+        #
+        # Riding out a blip is the point of keeping a good reading. Riding out
+        # an outage is not: at some point "the schema matched ten minutes ago"
+        # stops being evidence about now. This is that point.
+        reason = (
+            f"The database schema last confirmed as {applied} "
+            f"{confirmed_age / 60:.0f} minute(s) ago and cannot be confirmed "
+            f"now, so this build is not reporting itself ready."
+        )
+        if last_error:
+            reason += f" Last attempt failed with {last_error}"
         in_sync = False
     else:
         reason = ""
@@ -292,7 +332,13 @@ def schema_state(*, now: Optional[float] = None) -> dict:
         "expects_migration": EXPECTED_MIGRATION_HEAD,
         "migration_in_sync": in_sync,
         "reason": reason,
+        # Age of the last *attempt*, and of the last reading that actually
+        # succeeded. They differ exactly when the database is unreachable,
+        # which is when the difference matters.
         "reading_age_seconds": round(checked_age, 1),
+        "confirmed_age_seconds": (
+            round(confirmed_age, 1) if confirmed_age is not None else None
+        ),
         "last_read_error": last_error,
     }
 
@@ -322,6 +368,7 @@ def health_check_ready() -> JSONResponse:
             "applied_migration": state["applied_migration"],
             "migration_in_sync": ready,
             "reading_age_seconds": state["reading_age_seconds"],
+            "confirmed_age_seconds": state["confirmed_age_seconds"],
         },
     }
     if not ready:

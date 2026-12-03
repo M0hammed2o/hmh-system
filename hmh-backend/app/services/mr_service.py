@@ -335,6 +335,22 @@ def skip_supplier_email(
             f"This one is {mr.status.value if hasattr(mr.status, 'value') else mr.status}."
         )
 
+    # Serialise concurrent skips of the same request.
+    #
+    # Everything below is check-then-insert, which two simultaneous clicks can
+    # interleave: both read "no SKIPPED row", both insert, and the request ends
+    # up with two. There is no unique constraint to lean on -- mr_email_logs is
+    # an append-only log and deliberately allows many rows per request -- and
+    # adding one would mean a migration, which this release is not taking.
+    #
+    # So take a row lock on the request itself. The second caller waits here,
+    # then finds the first caller's row and returns it through the idempotent
+    # path below. Released by the commit at the end, and scoped to one request,
+    # so skips of different requests do not queue behind each other.
+    db.query(MaterialRequest).filter(
+        MaterialRequest.id == mr.id
+    ).with_for_update().first()
+
     contacted = (
         db.query(MREmailLog)
         .filter(

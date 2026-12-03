@@ -747,3 +747,92 @@ def test_the_credit_lock_does_not_serialise_unrelated_invoices(engine, committed
 
     results = _run_concurrently(engine, work, count=2)
     assert all(r and r[0] == "ok" for r in results), results
+
+
+# ── Two clicks on "Skip Email" ───────────────────────────────────────────────
+
+@pytest.fixture()
+def approved_mr(committed, engine):
+    """
+    A really-committed approved material request, visible to other connections.
+
+    It has to be committed for the same reason every scenario in this file
+    does: the ordinary `db` fixture rolls its transaction back, so two threads
+    would find nothing and race over an empty table.
+    """
+    from app.models.material_request import MaterialRequest
+
+    db, created = committed
+    owner = make_user(db, role="OWNER")
+    project = make_project(db, owner["id"])
+    site = make_site(db, project["id"])
+    supplier = make_supplier(db, name=f"Skip Email Supplies {uuid.uuid4().hex[:8]}")
+    db.commit()
+
+    mr = MaterialRequest(
+        id=uuid.uuid4(),
+        request_number=f"MR-CC-{uuid.uuid4().hex[:8]}",
+        project_id=uuid.UUID(project["id"]),
+        site_id=uuid.UUID(site["id"]),
+        requested_by=uuid.UUID(owner["id"]),
+        preferred_supplier_id=uuid.UUID(supplier["id"]),
+        status=RecordStatus.APPROVED,
+        requested_date=_now(),
+        created_at=_now(),
+        updated_at=_now(),
+    )
+    db.add(mr)
+    db.commit()
+    created.append(mr)
+    return {"mr_id": mr.id, "actor_id": uuid.UUID(owner["id"])}
+
+
+def test_two_simultaneous_skips_write_one_row(engine, approved_mr):
+    """
+    Two clicks on "Skip Email" at the same instant must leave one record.
+
+    `skip_supplier_email` is check-then-insert, and `mr_email_logs` is an
+    append-only log with no unique constraint to lean on -- many rows per
+    request are legitimate -- so without the row lock on the material request
+    both callers read "no SKIPPED row" and both insert. Two rows for one
+    decision, and a history that says the office skipped the email twice.
+
+    Neither caller needs to fail: the second finding the first's row and
+    returning it is a good outcome. What must not happen is two rows.
+    """
+    from app.models.mr_email_log import MREmailLog
+    from app.services import mr_service
+
+    mr_id = approved_mr["mr_id"]
+    actor = approved_mr["actor_id"]
+
+    def work(index, session, barrier):
+        barrier.wait()  # both inside their transaction, released together
+        return mr_service.skip_supplier_email(
+            session, mr_id, actor, reason=f"thread {index}"
+        )
+
+    results = _run_concurrently(engine, work, count=2)
+
+    Session = sessionmaker(bind=engine, future=True)
+    check = Session()
+    try:
+        rows = (
+            check.query(MREmailLog)
+            .filter(
+                MREmailLog.material_request_id == mr_id,
+                MREmailLog.status == "SKIPPED",
+            )
+            .all()
+        )
+    finally:
+        check.close()
+
+    outcomes = [(kind, repr(value)[:200]) for kind, value in results]
+    # Exactly one -- deliberately not `<= 1`. Zero would mean both callers
+    # failed to find the request at all, which is how this test passes while
+    # exercising nothing.
+    assert len(rows) == 1, (
+        f"two simultaneous skips produced {len(rows)} SKIPPED rows; outcomes "
+        f"were {outcomes}"
+    )
