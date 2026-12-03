@@ -113,7 +113,29 @@ whoever wrote it intended a fabricated fixture.
 | 9 | key screens render at 390×844 | nothing — passes already |
 | 10 | one delivery reported once despite two BOQ rows | a BOQ with **two rows for the same item** totalling 500 allocated, and one delivery of 100 against it |
 
-Three of the ten pass today, incidentally, because they assert things the
+**Measured 2026-12-04, whole suite, one group at a time on a quiet machine**
+(after the rate limiter and `DEBUG` were fixed in the harness):
+
+| Group | Cases | Result |
+|---|---|---|
+| procurement | 36 | **36 passed** |
+| mr-email | 4 | **4 passed** |
+| fuel | 11 | **11 passed** |
+| vehicle | 7 | **7 passed** |
+| full-system-audit | 10 | 4 passed, **6 failed** |
+| **Total** | **68** | **62 passed, 6 failed** |
+
+The six failures are cases **3, 4, 5, 6, 7 and 10** in the table above — the
+documented missing-fixture set, every one of them. Nothing else fails anywhere
+in the suite, and no failure is a product defect.
+
+Two figures in this file were wrong before and are now corrected: the fuel
+group was recorded as 10/11 with its destructive cases blamed for consuming
+each other's tanks, and it is **11/11**; the procurement group was recorded as
+33/36. Both were the login rate limiter, not the specs. Four of the ten cases
+below now pass rather than three.
+
+Three of the ten used to pass incidentally, because they assert things the
 connected demo happens to provide.
 
 `seed_vehicle_cost_audit.py`, written for the vehicle group, already creates
