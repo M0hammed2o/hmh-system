@@ -13,14 +13,67 @@
 #   WHATSAPP_ALERT_TEMPLATE_NAME  (name of your approved Meta template)
 #   CRON_SECRET            (random string for the cron endpoint)
 
+# ─────────────────────────────────────────────────────────────────────────────
+# THIS FILE IS NOT SYNCED TO THE RUNNING SERVICE.
+#
+# The `hmh-backend` service was created in the Render dashboard, not from this
+# blueprint, so nothing here is applied automatically. Treat it as the intended
+# configuration, and change the dashboard to match it by hand.
+#
+# That gap caused a production outage on 2026-12-03. This file declared a
+# fail-closed `startCommand` of `alembic upgrade head && uvicorn ...`. The
+# service's actual Start Command was `uvicorn main:app --host 0.0.0.0 --port
+# $PORT`, with no migration step and no pre-deploy command. So migrations had
+# not run for at least two releases: the service served commit b518d6f, which
+# expects revision 0088, against a database still at 0082, and because
+# migration 0086 adds `users.company_scope` -- a column the ORM declares and
+# every authenticated request reads -- every login returned 500.
+#
+# The settings below are written to match the real service, with three
+# deliberate differences that are the fix. Each is marked FIX, and each has to
+# be set in the dashboard to take effect. See docs/DEPLOYMENT_PROCESS.md.
+# ─────────────────────────────────────────────────────────────────────────────
+
 services:
   - type: web
     name: hmh-backend
     runtime: python
+    branch: main
+    # Matches the real service. Left off deliberately: a push to main must not
+    # deploy the backend on its own, because the frontend auto-deploys from the
+    # same branch and the backend has to go first. docs/DEPLOYMENT_PROCESS.md
+    # has the order.
+    autoDeploy: false
     buildCommand: pip install -r requirements.txt
-    # Fail-closed release: migration failure must abort the deploy, not just log
-    # and continue serving against a stale schema. See RUNBOOK.md.
-    startCommand: alembic upgrade head && uvicorn main:app --host 0.0.0.0 --port $PORT
+
+    # FIX 1 — migrations run here, before the new version takes traffic.
+    #
+    # Not chained onto startCommand. A pre-deploy command runs once per deploy;
+    # a startCommand runs on every start, including an autoscale event or a
+    # platform-initiated restart, so chaining it means an unrelated restart can
+    # start a migration. It also fails the deploy on its own rather than
+    # depending on `&&` semantics inside a shell the platform composes.
+    #
+    # Needs a paid instance type on Render. If the service is on a plan without
+    # pre-deploy commands, the fallback is to run `alembic upgrade head` from
+    # the Render shell as a deliberate step BEFORE promoting the new build --
+    # never to chain it onto the start command.
+    preDeployCommand: alembic upgrade head
+
+    # FIX 2 — plain uvicorn, matching the real service now that migrations have
+    # their own step.
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+
+    # FIX 3 — the health check is the release gate.
+    #
+    # /health reports process liveness and answered "ok" for the entire
+    # 2026-12-03 incident, which is correct for what it measures and useless as
+    # a gate. /health/ready returns 503 while the database revision is not the
+    # one this build expects, so an un-migrated build never becomes healthy and
+    # the previous version keeps serving. It answers from a cached reading, so
+    # it does not put the connection pool in the restart path.
+    healthCheckPath: /health/ready
+
     rootDir: hmh-backend
     envVars:
       - key: APP_ENV
@@ -73,6 +126,12 @@ services:
       - key: ANTHROPIC_WORKSPACE_ID
         sync: false
 
+  # NOT the production frontend. Production serves from Vercel at
+  # app.hmhgroup.co.za, which auto-deploys from main -- that asymmetry (Vercel
+  # deploys on merge, Render does not) is what made the backend fall behind
+  # unnoticed. This entry is kept because the build command below is the
+  # fail-closed typecheck worth keeping in version control, but changing it
+  # does not change what users load.
   - type: web
     name: hmh-frontend
     runtime: static

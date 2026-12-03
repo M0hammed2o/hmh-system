@@ -995,6 +995,13 @@ def _log_startup_config() -> None:
             _log.error("startup supabase=ERROR %s", _check.get("error", "unknown"))
     else:
         _log.warning("startup supabase=NOT_CONFIGURED photos will be lost on Render restart")
+    # The schema verdict is logged by app/api/health.py the first time
+    # /health/ready reaches one, not from here. Render probes the health check
+    # within a second of boot, so it still lands at the top of the deploy log
+    # -- and this way the application does not open a database connection at
+    # startup purely to write a log line. That cost is invisible in production
+    # and about two seconds per application start anywhere the database is not
+    # reachable, which is every test that builds a client.
     _log.info("startup smtp_enabled=%s whatsapp_enabled=%s", settings.SMTP_ENABLED, settings.WHATSAPP_ENABLED)
     if settings.WHATSAPP_ENABLED and not settings.WHATSAPP_ALERT_TEMPLATE_NAME:
         _log.warning(
