@@ -73,3 +73,10 @@ hmh-frontend/dist-demo/
 # See docs/SECURITY_INCIDENT_2026-10-29_SCREENSHOTS.md.
 # The repository-root path is already covered above.
 hmh-frontend/docs/testing/live-production-screenshots/
+
+# Written by scripts/_seed_credentials.py when a seeder generates local demo
+# passwords. Throwaway values for a throwaway database -- but they are
+# plaintext passwords in the working tree, and nothing stopped a `git add -A`
+# from committing them. Never commit this file.
+.seed-credentials
+**/.seed-credentials
