@@ -20,6 +20,13 @@ POST /procurement/mrs/{mr_id}/finalize-pos
     with all that supplier's items as line items, and send ONE email per
     supplier. Quotes already linked to a PO are skipped.
 
+POST /procurement/mrs/{mr_id}/pos/{po_id}/skip-invoice
+    Record that no supplier invoice will be captured for this PO, so step 6 is
+    settled and step 7 becomes live. Posts nothing. The other two step-6
+    actions -- capture the invoice with the supplier's document attached, and
+    capture it by hand -- are the ordinary POST /projects/{id}/invoices/ and
+    need nothing here.
+
 POST /procurement/mrs/{mr_id}/quotes/{quote_id}/reject
     Reject a quote with a reason → send rejection email → mark quote REJECTED.
     Optionally pass try_another_supplier_id to switch the preferred supplier on
@@ -34,6 +41,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from app.core.resource_access import get_and_check_project_resource
 from app.dependencies import CurrentUser, DbSession, OFFICE_AND_ABOVE, PROCUREMENT_LEAD_ONLY
 from app.schemas.common import ApiSuccess
 
@@ -235,15 +243,38 @@ def get_pipeline(mr_id: uuid.UUID, db: DbSession):
             "status":        p.status.value if p.status else p.status,
             "total":         float(p.total_amount or 0),
             "sent":          po_sent,
+            # The step-6 capture form needs the supplier to post an invoice
+            # against this PO, and the screen only ever had the name.
+            "supplier_id":   str(p.supplier_id) if p.supplier_id else None,
             "supplier_name": p_supplier.name if p_supplier else None,
             "invoice":       inv_dict,
             "delivery":      dlv_dict,
+            # Migration 0089. `invoice_skipped` is false whenever an invoice
+            # exists, even if the PO was skipped first: capturing one later
+            # takes precedence, so the screen shows the invoice rather than
+            # two contradictory answers.
+            "invoice_skipped":     bool(p.invoice_skipped_at) and inv_dict is None,
+            "invoice_skip_reason": p.invoice_skip_reason if inv_dict is None else None,
+            "invoice_skipped_at":  (
+                p.invoice_skipped_at.isoformat()
+                if p.invoice_skipped_at and inv_dict is None else None
+            ),
         })
 
     # Aggregate helpers for step-status logic
     has_any_po       = bool(pos_raw)
     has_any_invoice  = any(p["invoice"]  for p in po_dicts)
     has_any_delivery = any(p["delivery"] for p in po_dicts)
+
+    # Step 6 is settled when every PO has an invoice or has been recorded as
+    # not needing one. Per PO, not per request: a multi-supplier request has
+    # one PO per supplier, so skipping the merchant who invoices monthly must
+    # not also settle the one whose invoice is still in the post.
+    invoice_skipped_count = sum(1 for p in po_dicts if p["invoice_skipped"])
+    pos_awaiting_invoice  = [
+        p for p in po_dicts if not p["invoice"] and not p["invoice_skipped"]
+    ]
+    step6_settled = has_any_po and not pos_awaiting_invoice
     # Keep single-item references for legacy fields
     po_dict       = po_dicts[-1] if po_dicts else None
     invoice_dict  = next((p["invoice"]  for p in reversed(po_dicts) if p["invoice"]),  None)
@@ -317,13 +348,32 @@ def get_pipeline(mr_id: uuid.UUID, db: DbSession):
               pos=po_dicts,
               quotes_without_po=len(quotes_without_po)),
 
+        # Completion is `step6_settled`, not `has_any_invoice`, for two
+        # separate reasons.
+        #
+        # A PO recorded as not needing an invoice settles this step: that is
+        # the whole point of recording it, and the screen offers the action.
+        #
+        # And `any` was wrong even before the skip existed. On a two-supplier
+        # request the first invoice marked the step COMPLETE while the second
+        # supplier's was still outstanding, and the step then stopped offering
+        # anywhere to capture it.
         _step(6, "INVOICE", "Invoice Received",
-              _s(has_any_invoice, has_any_po and not has_any_invoice),
+              _s(step6_settled, has_any_po and not step6_settled),
               invoice=invoice_dict,
-              pos=po_dicts),
+              pos=po_dicts,
+              invoice_skipped_count=invoice_skipped_count,
+              awaiting_invoice_count=len(pos_awaiting_invoice)),
 
+        # Triggered by step 6 being settled, not by an invoice existing.
+        #
+        # This is the same shape of bug as the step-3/step-4 one recorded
+        # above, found the same way. Skipping the invoice completed step 6 and
+        # would have left this step WAITING for ever, because the condition
+        # read `has_any_invoice` -- so a request could be moved off step 6 and
+        # have nowhere to go, which is exactly what the skip exists to fix.
         _step(7, "DELIVERY", "Delivery Confirmed",
-              _s(has_any_delivery, has_any_invoice and not has_any_delivery),
+              _s(has_any_delivery, step6_settled and not has_any_delivery),
               delivery=delivery_dict,
               pos=po_dicts),
     ]
@@ -839,3 +889,68 @@ def delete_quote(
     db.delete(quote)
     db.commit()
     return ApiSuccess(data={"quote_id": str(quote_id), "deleted": True}, message="Quote deleted.")
+
+
+# ── POST skip invoice (step 6) ────────────────────────────────────────────────
+
+class SkipInvoiceBody(BaseModel):
+    reason: Optional[str] = None
+
+
+@router.post(
+    "/mrs/{mr_id}/pos/{po_id}/skip-invoice",
+    response_model=ApiSuccess[dict],
+    dependencies=[OFFICE_AND_ABOVE],
+)
+def skip_po_invoice(
+    mr_id: uuid.UUID,
+    po_id: uuid.UUID,
+    db: DbSession,
+    current_user: CurrentUser,
+    body: SkipInvoiceBody | None = None,
+):
+    """
+    Record that no supplier invoice will be captured for this purchase order.
+
+    Step 6 offered no action of any kind: it rendered the invoice once one
+    existed and rendered nothing when one did not, which is the state every
+    request is in when it gets there. The other two ways out -- capture the
+    invoice with the supplier's document attached, or key it in by hand --
+    both write an ordinary invoice through POST /projects/{id}/invoices/, so
+    this route is only the third.
+
+    For purchases that never produce an invoice the office will capture here:
+    an account purchase reconciled off the monthly statement, a cash
+    collection, a delivery invoiced on its own delivery note.
+
+    Posts nothing, pays nothing, creates no supplier liability. Capturing an
+    invoice afterwards still works and takes precedence.
+    """
+    from app.models.material_request import MaterialRequest
+    from app.models.purchase_order import PurchaseOrder
+    from app.services import po_service
+
+    # Project scope is checked on the material request, which is the resource
+    # the caller named and the one the pipeline panel is open on. Then the PO
+    # is checked to belong to that request -- without the second check a valid
+    # MR id would authorise skipping any PO in the database.
+    get_and_check_project_resource(
+        db, current_user, MaterialRequest, mr_id, "Material request not found."
+    )
+    po = db.get(PurchaseOrder, po_id)
+    if not po or po.material_request_id != mr_id:
+        raise HTTPException(404, "Purchase order not found for this request.")
+
+    po = po_service.skip_po_invoice(
+        db, po_id, current_user.id, reason=(body.reason if body else None)
+    )
+    return ApiSuccess(
+        data={
+            "po_id":       str(po.id),
+            "po_number":   po.po_number,
+            "skipped_at":  po.invoice_skipped_at.isoformat() if po.invoice_skipped_at else None,
+            "reason":      po.invoice_skip_reason,
+        },
+        message=f"{po.po_number} recorded as not awaiting an invoice. "
+                "Nothing was posted, and an invoice can still be captured later.",
+    )

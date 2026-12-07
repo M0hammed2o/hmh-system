@@ -9,6 +9,7 @@ import {
   MailCheck, RefreshCw, FileText, ShoppingCart, Warehouse, ArrowRight,
   CheckCircle2, Circle, Clock, Package, Receipt, CreditCard,
   Search, Lock, Unlock, AlertCircle, Trash2, SkipForward,
+  Upload, Keyboard, Paperclip,
 } from "lucide-react";
 import { useAuthContext } from "@/context/AuthContext";
 import { suppliersApi } from "@/api/suppliers";
@@ -22,8 +23,10 @@ import {
   procurementApi,
   type MaterialRequest, type MRCreate, type BOQSearchResult,
   type MRQuote, type PurchaseOrder, type MRPriority, type DeliveryDestination,
-  type MRPipeline, type MRApprovalVote, type QuoteVote,
+  type MRPipeline, type MRApprovalVote, type QuoteVote, type POEntry,
 } from "@/api/procurement";
+import { invoicesApi } from "@/api/invoices";
+import { attachmentsApi } from "@/api/attachments";
 import { purchaseOrdersApi, type POLinkedDocs } from "@/api/purchaseOrders";
 import { warehouseApi, type WarehouseStockItem } from "@/api/warehouse";
 import { AttachmentStrip } from "@/components/shared/AttachmentStrip";
@@ -1416,6 +1419,15 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
   // Step 3 fix-inline state
   const [addEmailValue, setAddEmailValue] = useState("");
   const [switchSupplierId, setSwitchSupplierId] = useState("");
+  // Step 6 — capture or skip the supplier invoice. `withFile` picks which of
+  // the two capture forms is open: the one that requires the supplier's
+  // document, or the keyed-in one.
+  const [invoiceFor, setInvoiceFor] = useState<{ poId: string; withFile: boolean } | null>(null);
+  const [invoiceForm, setInvoiceForm] = useState({
+    invoice_number: "", invoice_date: "", total_amount: "", notes: "",
+  });
+  const [invoiceFile, setInvoiceFile] = useState<File | null>(null);
+  const [step6Notice, setStep6Notice] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -1473,6 +1485,122 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
       const { materialRequestsApi } = await import("@/api/materialRequests");
       return materialRequestsApi.skipEmail(mrId, reason.trim() || undefined);
     }, "skip_email");
+  };
+
+  // ── Step 6: the supplier invoice ───────────────────────────────────────────
+  //
+  // Step 6 used to render the invoice once one existed and render nothing at
+  // all when one did not -- which is the state every request is in when it
+  // arrives there. Three ways forward now, per purchase order, because
+  // invoices are per PO: upload the supplier's document with the figures,
+  // key the figures in without a document, or record that no invoice is
+  // coming. None of the three posts anything to a ledger.
+
+  /** Must match MAX_FILE_MB in AttachmentStrip and settings.MAX_UPLOAD_SIZE_MB. */
+  const INVOICE_MAX_MB = 5;
+
+  const openInvoiceCapture = (po: POEntry, withFile: boolean) => {
+    setStep6Notice("");
+    setActionError("");
+    setInvoiceFile(null);
+    setInvoiceFor({ poId: po.id, withFile });
+    setInvoiceForm({
+      invoice_number: "",
+      invoice_date: new Date().toISOString().slice(0, 10),
+      // Prefilled from the purchase order. Right whenever the supplier billed
+      // what was ordered, and visibly wrong when they did not -- which is the
+      // case worth catching. It is a starting figure to check against the
+      // paper, not a figure the system claims to have read.
+      total_amount: po.total ? String(po.total) : "",
+      notes: "",
+    });
+  };
+
+  const submitInvoice = (po: POEntry) => {
+    const projectId = pipeline?.project_id;
+    const number    = invoiceForm.invoice_number.trim();
+    const amount    = Number(invoiceForm.total_amount);
+    const file      = invoiceFor?.withFile ? invoiceFile : null;
+
+    if (!projectId)      return setActionError("This request has no project, so an invoice cannot be captured against it.");
+    if (!po.supplier_id) return setActionError("This purchase order has no supplier, so an invoice cannot be captured against it.");
+    if (!number)         return setActionError("Enter the supplier's invoice number.");
+    if (!Number.isFinite(amount) || amount <= 0) {
+      return setActionError("Enter the invoice total as a number greater than zero.");
+    }
+    if (invoiceFor?.withFile) {
+      if (!file) return setActionError("Choose the invoice file, or use “Enter manually” instead.");
+      if (file.size > INVOICE_MAX_MB * 1024 * 1024) {
+        return setActionError(`“${file.name}” is too large — the limit is ${INVOICE_MAX_MB} MB.`);
+      }
+      if (file.type && !/^image\/|^application\/pdf$/.test(file.type)) {
+        return setActionError(`“${file.name}” is a ${file.type}. Upload a photo or a PDF.`);
+      }
+    }
+
+    act(async () => {
+      // Built field by field rather than spread from the form: spreading would
+      // post the empty strings this form holds for untouched optional fields,
+      // and the API refuses "" where it accepts null.
+      const invoice = await invoicesApi.create(projectId, {
+        invoice_number:    number,
+        supplier_id:       po.supplier_id!,
+        purchase_order_id: po.id,
+        total_amount:      amount,
+        invoice_date:      invoiceForm.invoice_date || null,
+        notes:             invoiceForm.notes.trim() || null,
+      });
+
+      if (file) {
+        // Deliberately not inside the same failure as the capture: the invoice
+        // is already saved by this point and cannot be unsaved, so an upload
+        // failure must say what actually happened rather than report the whole
+        // action as failed. The document strip under the captured invoice is
+        // the retry.
+        try {
+          await attachmentsApi.upload(
+            file, "INVOICE", invoice.id, "INVOICE_COPY",
+            `Supplier invoice for ${po.po_number}`,
+          );
+          setStep6Notice(`Invoice ${number} captured against ${po.po_number}, with the document attached. Nothing has been posted or paid.`);
+        } catch {
+          setStep6Notice(`Invoice ${number} was captured against ${po.po_number}, but the file did not upload. Attach it below — the invoice itself is saved.`);
+        }
+      } else {
+        setStep6Notice(`Invoice ${number} captured against ${po.po_number}. Nothing has been posted or paid.`);
+      }
+      setInvoiceFor(null);
+      setInvoiceFile(null);
+    }, `capture_invoice_${po.id}`);
+  };
+
+  /**
+   * Record that no supplier invoice will be captured for this purchase order.
+   *
+   * For purchases that never produce one the office will capture here: an
+   * account purchase reconciled off the monthly statement, a cash collection,
+   * a delivery invoiced on its own delivery note. The prompt doubles as the
+   * confirmation — Cancel aborts, OK with an empty box skips without a reason.
+   */
+  const handleSkipInvoice = (po: POEntry) => {
+    const reason = window.prompt(
+      `Record that no invoice will be captured for ${po.po_number}?\n\n`
+      + "Use this when the purchase will not produce a supplier invoice to "
+      + "capture here — an account purchase reconciled off the monthly "
+      + "statement, a cash collection, or a delivery invoiced on its own "
+      + "delivery note.\n\n"
+      + "Nothing is posted, nothing is marked paid, and no supplier liability "
+      + "is created. You can still capture an invoice afterwards, and it will "
+      + "take precedence.\n\n"
+      + "Reason (optional, and the only thing that explains this in six "
+      + "months):",
+      "",
+    );
+    if (reason === null) return;
+    act(async () => {
+      await procurementApi.skipInvoice(mrId, po.id, reason.trim() || undefined);
+      setStep6Notice(`${po.po_number} recorded as not awaiting an invoice. Nothing was posted.`);
+    }, `skip_invoice_${po.id}`);
   };
 
   if (fetching) return (
@@ -2096,20 +2224,224 @@ function PipelinePanelModal({ mrId, suppliers, defaultIssuingCompany, onClose, o
                   </WriteGuard>
                 )}
 
-                {/* Step 6: Invoice(s) — one per PO */}
-                {step.step === 6 && (step.pos ?? []).some(p => p.invoice) && (
+                {/* Step 6: Invoice(s) — one per PO.
+                  *
+                  * Every PO is rendered, not only the ones that already have
+                  * an invoice. The old condition was `.some(p => p.invoice)`,
+                  * so the step drew nothing at all in the state every request
+                  * is in when it reaches step 6 — the screen said "Invoice
+                  * Received" and offered no way to record one.
+                  *
+                  * The three actions are per PO because invoices are per PO.
+                  * Their accessible names are the aria-labels, which include
+                  * the PO number: "Upload" alone is ambiguous with two
+                  * suppliers on screen, and an aria-label beats the visible
+                  * text for any name-based locator.
+                  */}
+                {step.step === 6 && (step.pos ?? []).length > 0 && (
                   <div className="space-y-2">
-                    {(step.pos!).filter(p => p.invoice).map(p => (
-                      <div key={p.invoice!.id} className="bg-muted/30 rounded-lg px-3 py-2.5 space-y-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-xs font-medium">{p.invoice!.invoice_number}</span>
-                          <Badge variant={STATUS_BADGE[p.invoice!.status] || "outline"} className="text-[10px] h-4">{p.invoice!.status.replace(/_/g, " ")}</Badge>
-                          {p.invoice!.matches_po && <span className="text-[10px] text-green-600 bg-green-500/10 rounded px-1.5 py-0.5">Matches PO</span>}
-                          {p.supplier_name && <span className="text-[10px] text-muted-foreground">— {p.supplier_name}</span>}
+                    {step6Notice && (
+                      <p className="text-[11px] text-green-700 bg-green-500/10 border border-green-500/20 rounded-lg px-2.5 py-1.5">
+                        {step6Notice}
+                      </p>
+                    )}
+                    {(step.pos!).map(p => {
+                      const formOpen    = invoiceFor?.poId === p.id;
+                      const capturing   = actionLoading === `capture_invoice_${p.id}`;
+                      const skipping    = actionLoading === `skip_invoice_${p.id}`;
+                      return (
+                        <div key={p.id} className="bg-muted/30 rounded-lg px-3 py-2.5 space-y-1.5">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            {p.invoice ? (
+                              <>
+                                <span className="text-xs font-medium">{p.invoice.invoice_number}</span>
+                                <Badge variant={STATUS_BADGE[p.invoice.status] || "outline"} className="text-[10px] h-4">{p.invoice.status.replace(/_/g, " ")}</Badge>
+                                {p.invoice.matches_po && <span className="text-[10px] text-green-600 bg-green-500/10 rounded px-1.5 py-0.5">Matches PO</span>}
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-xs font-medium">{p.po_number}</span>
+                                <Badge variant="outline" className="text-[10px] h-4">
+                                  {p.invoice_skipped ? "No invoice expected" : "Awaiting invoice"}
+                                </Badge>
+                              </>
+                            )}
+                            {p.supplier_name && <span className="text-[10px] text-muted-foreground">— {p.supplier_name}</span>}
+                          </div>
+
+                          {p.invoice ? (
+                            <p className="text-xs text-muted-foreground">
+                              Amount: R{p.invoice.total_amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-muted-foreground">
+                              Ordered: R{p.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                            </p>
+                          )}
+
+                          {p.invoice_skipped && (
+                            <p className="text-[11px] text-muted-foreground">
+                              {p.invoice_skip_reason
+                                ? <>Reason: {p.invoice_skip_reason}</>
+                                : <>No reason was recorded</>}
+                              {/* A separator, not a full stop: the reason is
+                                * free text and may or may not end in
+                                * punctuation of its own, so appending "." ran
+                                * the two sentences together for anyone who
+                                * did not type one. */}
+                              {" · "}Nothing was posted.
+                            </p>
+                          )}
+
+                          {/* The document that was uploaded with the invoice,
+                            * and the way to attach it if the upload failed
+                            * after the invoice itself was saved. */}
+                          {p.invoice && (
+                            <AttachmentStrip
+                              entityType="INVOICE"
+                              entityId={p.invoice.id}
+                              attachmentType="INVOICE_COPY"
+                              accept="image/*,application/pdf"
+                              label="Supplier invoice document"
+                              compact
+                            />
+                          )}
+
+                          {!p.invoice && !formOpen && (
+                            <WriteGuard>
+                              <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                                <Button
+                                  size="sm"
+                                  aria-label={`Upload an invoice for ${p.po_number}`}
+                                  className="h-7 text-xs gap-1.5 bg-blue-600 hover:bg-blue-700"
+                                  disabled={!!actionLoading}
+                                  onClick={() => openInvoiceCapture(p, true)}
+                                >
+                                  <Upload className="w-3 h-3" />
+                                  Upload invoice
+                                </Button>
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  aria-label={`Enter the invoice for ${p.po_number} manually`}
+                                  className="h-7 text-xs gap-1.5"
+                                  disabled={!!actionLoading}
+                                  onClick={() => openInvoiceCapture(p, false)}
+                                >
+                                  <Keyboard className="w-3 h-3" />
+                                  Enter manually
+                                </Button>
+                                {!p.invoice_skipped && (
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Skip the invoice for ${p.po_number}`}
+                                    className="h-7 text-xs gap-1.5 text-muted-foreground"
+                                    disabled={!!actionLoading}
+                                    onClick={() => handleSkipInvoice(p)}
+                                  >
+                                    <SkipForward className="w-3 h-3" />
+                                    {skipping ? "Recording…" : "Skip"}
+                                  </Button>
+                                )}
+                              </div>
+                            </WriteGuard>
+                          )}
+
+                          {!p.invoice && formOpen && (
+                            <WriteGuard>
+                              <div className="space-y-2 pt-1 border-t border-border/60">
+                                <p className="text-[11px] text-muted-foreground">
+                                  {invoiceFor?.withFile
+                                    ? "Attach the supplier's invoice and key in what it says. Nothing is read off the document for you — check every figure against the paper."
+                                    : "Key in what the supplier's invoice says. Capturing it here posts nothing and marks nothing paid."}
+                                </p>
+                                {invoiceFor?.withFile && (
+                                  <div>
+                                    <Label className="text-[11px]">Invoice file (photo or PDF, max {INVOICE_MAX_MB} MB)</Label>
+                                    <input
+                                      type="file"
+                                      accept="image/*,application/pdf"
+                                      aria-label={`Invoice file for ${p.po_number}`}
+                                      className="block w-full text-xs mt-1 file:mr-2 file:py-1 file:px-2 file:rounded file:border file:border-border file:bg-muted file:text-xs"
+                                      onChange={e => setInvoiceFile(e.target.files?.[0] ?? null)}
+                                    />
+                                  </div>
+                                )}
+                                <div className="grid grid-cols-2 gap-2">
+                                  <div>
+                                    <Label className="text-[11px]">Invoice number</Label>
+                                    <Input
+                                      value={invoiceForm.invoice_number}
+                                      aria-label={`Invoice number for ${p.po_number}`}
+                                      onChange={e => setInvoiceForm(f => ({ ...f, invoice_number: e.target.value }))}
+                                      className="h-7 text-xs mt-1"
+                                      placeholder="As printed on the invoice"
+                                    />
+                                  </div>
+                                  <div>
+                                    <Label className="text-[11px]">Invoice date</Label>
+                                    <Input
+                                      type="date"
+                                      value={invoiceForm.invoice_date}
+                                      aria-label={`Invoice date for ${p.po_number}`}
+                                      onChange={e => setInvoiceForm(f => ({ ...f, invoice_date: e.target.value }))}
+                                      className="h-7 text-xs mt-1"
+                                    />
+                                  </div>
+                                  <div>
+                                    <Label className="text-[11px]">Invoice total (R, VAT incl.)</Label>
+                                    <Input
+                                      type="number"
+                                      step="0.01"
+                                      min="0"
+                                      value={invoiceForm.total_amount}
+                                      aria-label={`Invoice total for ${p.po_number}`}
+                                      onChange={e => setInvoiceForm(f => ({ ...f, total_amount: e.target.value }))}
+                                      className="h-7 text-xs mt-1"
+                                    />
+                                  </div>
+                                  <div>
+                                    <Label className="text-[11px]">Notes (optional)</Label>
+                                    <Input
+                                      value={invoiceForm.notes}
+                                      aria-label={`Invoice notes for ${p.po_number}`}
+                                      onChange={e => setInvoiceForm(f => ({ ...f, notes: e.target.value }))}
+                                      className="h-7 text-xs mt-1"
+                                    />
+                                  </div>
+                                </div>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Prefilled from the order at R{p.total.toLocaleString(undefined, { minimumFractionDigits: 2 })}. Change it to whatever the invoice actually says — a difference is worth querying with the supplier, not editing away.
+                                </p>
+                                <div className="flex items-center gap-1.5">
+                                  <Button
+                                    size="sm"
+                                    aria-label={`Save the invoice for ${p.po_number}`}
+                                    className="h-7 text-xs gap-1.5 bg-blue-600 hover:bg-blue-700"
+                                    disabled={!!actionLoading}
+                                    onClick={() => submitInvoice(p)}
+                                  >
+                                    <Paperclip className="w-3 h-3" />
+                                    {capturing ? "Saving…" : "Save invoice"}
+                                  </Button>
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    aria-label={`Cancel capturing the invoice for ${p.po_number}`}
+                                    className="h-7 text-xs"
+                                    disabled={!!actionLoading}
+                                    onClick={() => { setInvoiceFor(null); setInvoiceFile(null); setActionError(""); }}
+                                  >
+                                    Cancel
+                                  </Button>
+                                </div>
+                              </div>
+                            </WriteGuard>
+                          )}
                         </div>
-                        <p className="text-xs text-muted-foreground">Amount: R{p.invoice!.total_amount.toLocaleString(undefined, { minimumFractionDigits: 2 })}</p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 

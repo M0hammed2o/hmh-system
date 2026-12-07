@@ -368,3 +368,95 @@ def add_po_item(db: Session, po_id: uuid.UUID, data: POItemCreate) -> PurchaseOr
     db.refresh(poi)
     # DB trigger will have updated PO totals
     return poi
+
+
+def skip_po_invoice(
+    db: Session,
+    po_id: uuid.UUID,
+    actor_id: uuid.UUID,
+    reason: str | None = None,
+) -> PurchaseOrder:
+    """
+    Record that no supplier invoice will be captured for this purchase order.
+
+    Pipeline step 6 had no action at all: it rendered the invoice once one
+    existed and rendered nothing when one did not, which is the state every
+    request is in when it reaches that step. Two of the three ways out need no
+    service of their own, because capturing the invoice -- with the supplier's
+    document attached or keyed in by hand -- writes an ordinary `invoices` row.
+    This is the third, for purchases that never produce an invoice the office
+    will capture here: an account purchase reconciled off the monthly
+    statement, a cash collection, a delivery invoiced on its own delivery note.
+
+    It posts nothing, pays nothing and creates no supplier liability. It
+    records that this purchase order is not waiting.
+
+    Refuses when an invoice already exists against the PO, because then step 6
+    is settled and skipping would only muddle the record of what happened --
+    the same rule, for the same reason, as skipping a supplier enquiry that has
+    already gone out. Capturing an invoice *after* a skip stays possible and
+    takes precedence: readers holding both prefer the invoice.
+
+    Idempotent: skipping twice returns the first decision, with its original
+    actor, timestamp and reason intact, rather than overwriting them.
+    """
+    from app.models.enums import AuditAction
+    from app.models.invoice import Invoice
+    from app.services import audit_service
+
+    po = _get_po_or_404(db, po_id)
+
+    # Serialise concurrent skips, and the skip-versus-capture race, on this PO.
+    #
+    # Everything below is check-then-write, which two clicks can interleave:
+    # both read "no invoice", both write the skip. Worse, a skip and an invoice
+    # capture arriving together could both succeed and leave the PO recorded as
+    # settled two contradictory ways. The row lock makes the second caller wait
+    # and then see the first caller's result. Scoped to one PO, released by the
+    # commit below.
+    #
+    # `populate_existing()` is load-bearing and its absence is not visible in
+    # any single-session test. `_get_po_or_404` above has already put this row
+    # in the session's identity map, so without it SQLAlchemy returns that
+    # cached instance and leaves its attributes at the values read *before* the
+    # lock was taken. The second caller then waits for the lock exactly as
+    # intended, acquires it, and still sees `invoice_skipped_at is None` — so
+    # it overwrites the first caller's actor and reason, and the stored
+    # decision belongs to whoever committed last. Caught by
+    # tests/test_pipeline_step6_guards.py, which is the only test here with two
+    # real connections.
+    db.query(PurchaseOrder).filter(
+        PurchaseOrder.id == po.id
+    ).populate_existing().with_for_update().first()
+
+    if po.invoice_skipped_at is not None:
+        return po
+
+    existing = (
+        db.query(Invoice)
+        .filter(Invoice.purchase_order_id == po.id)
+        .order_by(Invoice.created_at.asc())
+        .first()
+    )
+    if existing:
+        raise ValidationError(
+            f"Invoice {existing.invoice_number} is already captured against "
+            f"{po.po_number}, so there is nothing to skip."
+        )
+
+    note = (reason or "").strip() or None
+    po.invoice_skipped_at  = datetime.now(timezone.utc)
+    po.invoice_skipped_by  = actor_id
+    # Stored, not only audited: the reason is the part that answers "why is
+    # there no invoice for this?" when somebody asks in six months.
+    po.invoice_skip_reason = note
+
+    audit_service.write_event(
+        db, AuditAction.UPDATE, "purchase_order", actor_id, po.id,
+        after_value={"invoice": "SKIPPED", "reason": note},
+        notes="Invoice capture skipped — this purchase order is not waiting "
+              "for a supplier invoice. Nothing posted.",
+    )
+    db.commit()
+    db.refresh(po)
+    return po
