@@ -81,7 +81,7 @@ def _build() -> dict:
 
 # Bump with every migration. Checked by tests/test_migration_head_pin.py so
 # it cannot drift from alembic/versions/ unnoticed.
-EXPECTED_MIGRATION_HEAD = "0088"
+EXPECTED_MIGRATION_HEAD = "0089"
 
 
 @router.get("/health")
