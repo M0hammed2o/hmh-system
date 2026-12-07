@@ -164,9 +164,20 @@ export interface POEntry {
   status: string;
   total: number;
   sent: boolean;
+  /** Needed to post an invoice against this PO from step 6. */
+  supplier_id: string | null;
   supplier_name: string | null;
   invoice: { id: string; invoice_number: string; total_amount: number; status: string; matches_po: boolean } | null;
   delivery: { id: string; delivery_note_number: string; status: string; received_at: string | null } | null;
+  /**
+   * No supplier invoice will be captured for this PO — an account purchase
+   * reconciled off the statement, a cash collection, a delivery invoiced on
+   * its own delivery note. Never true while `invoice` is set: capturing one
+   * later takes precedence.
+   */
+  invoice_skipped: boolean;
+  invoice_skip_reason: string | null;
+  invoice_skipped_at: string | null;
 }
 
 export interface PipelineStep {
@@ -200,6 +211,10 @@ export interface PipelineStep {
   pos?: POEntry[];
   // step 6 — invoice is latest for compat; per-PO invoices are in pos[*].invoice
   invoice?: { id: string; invoice_number: string; total_amount: number; status: string; matches_po: boolean } | null;
+  /** POs recorded as not awaiting an invoice. */
+  invoice_skipped_count?: number;
+  /** POs with neither an invoice nor a skip — what step 6 is still waiting on. */
+  awaiting_invoice_count?: number;
   // step 7 — delivery is latest for compat; per-PO deliveries are in pos[*].delivery
   delivery?: { id: string; delivery_note_number: string; status: string; received_at: string | null } | null;
 }
@@ -442,6 +457,24 @@ export const procurementApi = {
 
   getPipeline: async (mrId: string): Promise<MRPipeline> => {
     const res = await client.get<{ data: MRPipeline }>(`/procurement/mrs/${mrId}/pipeline`);
+    return res.data.data;
+  },
+
+  /**
+   * Step 6: record that no supplier invoice will be captured for this PO.
+   *
+   * Posts nothing and creates no supplier liability — it says the PO is not
+   * waiting. Capturing an invoice afterwards still works and takes precedence.
+   * Refused (422) when an invoice already exists against the PO.
+   */
+  skipInvoice: async (
+    mrId: string,
+    poId: string,
+    reason?: string,
+  ): Promise<{ po_id: string; po_number: string; skipped_at: string | null; reason: string | null }> => {
+    const res = await client.post<{
+      data: { po_id: string; po_number: string; skipped_at: string | null; reason: string | null };
+    }>(`/procurement/mrs/${mrId}/pos/${poId}/skip-invoice`, { reason: reason ?? null });
     return res.data.data;
   },
 

@@ -84,6 +84,27 @@ class PurchaseOrder(TimestampMixin, Base):
     )
     issuing_company: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
 
+    # Migration 0089 — pipeline step 6 settled without an invoice.
+    #
+    # Set when somebody records that no supplier invoice will be captured here:
+    # an account purchase reconciled off the monthly statement, a cash
+    # collection, a delivery invoiced on the delivery note itself. It posts
+    # nothing and creates no liability; it says this purchase order is not
+    # waiting. Capturing an invoice afterwards still works and takes
+    # precedence — readers that have both prefer the invoice.
+    #
+    # ck_po_invoice_skip_coherent (0089) keeps `_at` set whenever either of the
+    # other two is, because a skip is read off `_at` alone.
+    invoice_skipped_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    invoice_skipped_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    invoice_skip_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     supplier: Mapped["Supplier"] = relationship("Supplier", back_populates="purchase_orders")  # type: ignore[name-defined]
     quotation: Mapped[Optional["Quotation"]] = relationship("Quotation", back_populates="purchase_orders", foreign_keys=[quotation_id])  # type: ignore[name-defined]
     order_items: Mapped[list["PurchaseOrderItem"]] = relationship(

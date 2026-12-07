@@ -44,7 +44,7 @@
 #     silently with no CORS message in the Playwright output.
 #
 # Usage:
-#   scripts/run-audit-group.sh procurement|fuel|vehicle|full
+#   scripts/run-audit-group.sh procurement|mr-email|step6|fuel|vehicle|full
 #
 # Environment (all optional):
 #   PGPORT_AUDIT  throwaway PostgreSQL port      (default 55436)
@@ -57,8 +57,8 @@ set -u
 
 GROUP="${1:-}"
 case "$GROUP" in
-  procurement|mr-email|fuel|vehicle|full) ;;
-  *) echo "usage: $0 procurement|mr-email|fuel|vehicle|full" >&2; exit 2;;
+  procurement|mr-email|step6|fuel|vehicle|full) ;;
+  *) echo "usage: $0 procurement|mr-email|step6|fuel|vehicle|full" >&2; exit 2;;
 esac
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -157,6 +157,14 @@ case "$GROUP" in
     # other.
     (cd "$BACKEND" && python scripts/seed_procurement_demo.py >/dev/null 2>&1)
     SPECS="tests/audit/skip-supplier-email.spec.mjs"
+    ;;
+  step6)
+    # Its own group, for the same reason mr-email is: this fixture needs a
+    # request with purchase orders and *no* invoices, and seed_procurement_demo
+    # takes its only such request all the way to INV-DEMO-001. Sharing a
+    # database would have one fixture undo the other.
+    (cd "$BACKEND" && python scripts/seed_step6_invoice_audit.py >/dev/null 2>&1)
+    SPECS="tests/audit/step6-invoice.spec.mjs"
     ;;
   fuel)
     (cd "$BACKEND" && python scripts/seed_fuel_storage_audit.py >/dev/null 2>&1)

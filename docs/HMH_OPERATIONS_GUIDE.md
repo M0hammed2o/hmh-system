@@ -34,7 +34,7 @@ open a request, and it shows seven steps:
 | 3. Email to Supplier | The enquiry is sent — **or skipped**, see below |
 | 4. Supplier Quotation | A quote is recorded **and approved** |
 | 5. Purchase Order | A PO is raised from the approved quote |
-| 6. Invoice Received | The supplier's invoice is captured |
+| 6. Invoice Received | The supplier's invoice is captured — uploaded, keyed in, **or skipped**, see below |
 | 7. Delivery Confirmed | The delivery is received |
 
 The request shows the first step that is not finished, so if it says 3, step 3
@@ -76,6 +76,78 @@ What it does and does not do:
 
 If it is already recorded as sent, the button is not offered — there is nothing
 to skip.
+
+---
+
+## 0b. Step 6: the supplier's invoice
+
+Step 6 is where the supplier's invoice gets recorded against the purchase
+order. Until recently this step showed the invoice once one existed and showed
+**nothing at all** before that — so a request that got this far had no way
+forward from the screen telling it to go forward. It now offers three buttons
+per purchase order:
+
+| Button | Use it when | What it does |
+|---|---|---|
+| **Upload invoice** | You have the invoice as a photo or a PDF | Attaches the document and records the figures you key in |
+| **Enter manually** | You have the invoice in front of you but no file to attach | Records the figures only |
+| **Skip** | This purchase will not produce an invoice to capture here | Records that the order is not waiting. **Posts nothing** |
+
+Three buttons, not one, because the three are genuinely different situations
+and the system should not have to guess which you are in.
+
+### Upload invoice, and Enter manually
+
+Both ask for the same four things: invoice number, invoice date, invoice total
+(VAT inclusive), and an optional note. **Upload invoice** also requires the
+file — a photo or a PDF, up to 5 MB.
+
+The total is pre-filled from the purchase order. That is a starting figure to
+check, **not a figure read off your document**. Nothing is extracted from the
+file you upload; you key in what the paper says. If the invoice disagrees with
+the order, that difference is worth querying with the supplier rather than
+editing away quietly.
+
+Capturing an invoice here does **not** post it, mark it paid, or put money on a
+supplier's account. It records the invoice against the order. Payment stays a
+separate, deliberate action under Finance → Payments, exactly as in section 9.
+
+Once captured, the document strip under the invoice shows what is attached. If
+an upload fails after the invoice itself is saved, the screen says so plainly
+and you attach the file from that strip — the invoice is not lost and must not
+be captured a second time.
+
+### Skip
+
+For purchases that never produce an invoice the office will capture here:
+
+- an account purchase reconciled off the supplier's monthly statement;
+- a cash collection, where the till slip is the only paper;
+- a delivery invoiced on the delivery note itself.
+
+It asks for an optional reason. **Give one** — in six months it is the only
+thing that explains why this order has no invoice.
+
+What it does and does not do:
+
+- It records that this order is **not waiting**, and the request moves on to
+  step 7 so the delivery can be confirmed. Before this existed, such a request
+  sat on step 6 for ever.
+- It **posts nothing**, marks nothing paid, and creates no supplier liability.
+- You can still capture an invoice afterwards, and it **takes precedence** —
+  the step then shows the invoice, not the skip.
+- Pressing it twice keeps the first decision, with its original reason.
+- If an invoice is already captured, Skip is not offered. There is nothing to
+  skip.
+
+### One order at a time
+
+All three buttons act on **one purchase order**. A request sent to two
+suppliers has two purchase orders, each with its own row and its own three
+buttons, because each supplier invoices separately. Skipping the merchant who
+bills monthly does not settle the one whose invoice is still in the post — and
+step 6 stays open until every order on the request has either an invoice or a
+skip.
 
 ---
 

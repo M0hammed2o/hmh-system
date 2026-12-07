@@ -947,6 +947,38 @@ def ensure_tables():
                 NULLS NOT DISTINCT
         """))
 
+    # migration 0089: a purchase order settled without an invoice.
+    #
+    # hmh_test persists between runs, so create_all() will not add the three
+    # columns to a purchase_orders table that already exists -- and it never
+    # emits a CHECK that lives only in migration DDL, which is the whole of
+    # ck_po_invoice_skip_coherent. Without this block the skip reads as
+    # "column does not exist" here and works in production, or worse passes
+    # here while production refuses the row.
+    with engine.begin() as conn:
+        conn.execute(_t("""
+            ALTER TABLE purchase_orders
+                ADD COLUMN IF NOT EXISTS invoice_skipped_at  TIMESTAMPTZ,
+                ADD COLUMN IF NOT EXISTS invoice_skipped_by  UUID
+                                         REFERENCES users(id) ON DELETE SET NULL,
+                ADD COLUMN IF NOT EXISTS invoice_skip_reason TEXT
+        """))
+        conn.execute(_t("""
+            DO $$ BEGIN
+                IF NOT EXISTS (
+                    SELECT 1 FROM pg_constraint
+                     WHERE conname = 'ck_po_invoice_skip_coherent'
+                ) THEN
+                    ALTER TABLE purchase_orders
+                        ADD CONSTRAINT ck_po_invoice_skip_coherent CHECK (
+                            invoice_skipped_at IS NOT NULL
+                            OR (invoice_skipped_by IS NULL
+                                AND invoice_skip_reason IS NULL)
+                        );
+                END IF;
+            END $$;
+        """))
+
     # migration 0076: partial unique index on live AI import jobs.
     # create_all() cannot express a WHERE-filtered unique index, so add it
     # here; without it the duplicate-concurrent-job guard is untested.
