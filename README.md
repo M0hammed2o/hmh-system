@@ -1,131 +1,85 @@
-🏗️ HMH Construction Management System
+# HMH Construction Management System
 
-A full-stack construction management platform designed for HMH Group to manage:
+## Overview
 
-Projects & Sites
-BOQs (Bill of Quantities)
-Procurement & Suppliers
-Deliveries & Stock
-Fuel Tracking
-Payments & Invoices
-Site Operations (Mobile PWA)
-⚙️ Tech Stack
-Backend
-FastAPI (Python)
-PostgreSQL (Render)
-SQLAlchemy ORM
-JWT Authentication
-Frontend
-React + TypeScript
-Tailwind CSS
-Vite
-Hosting
-Backend: Render
-Database: Render PostgreSQL
-Frontend: Vercel (or Netlify)
-📁 Project Structure
-hmh-system/
-│
-├── hmh-backend/        # FastAPI backend
-├── hmh-frontend/       # React frontend (Office + Site dashboards)
-├── hmh-docs/           # Demo docs, proposals, pricing
-🚀 Features (Demo Version)
-Office Dashboard
-Project management
-BOQ creation & tracking
-Supplier management
-Procurement (Purchase Orders)
-Delivery tracking (with discrepancies)
-Stock & usage tracking
-Fuel logging (equipment + vehicles)
-Payments & invoices
-Alerts system
-Site Dashboard (Mobile PWA)
-Optimized for phones
-View deliveries
-Record material usage
-Upload images (proof of delivery/work)
-Track stock levels
-Capture real-time site data
-🧮 VAT Handling
+The HMH Construction Management System is a commercial software platform developed to streamline construction procurement, supplier coordination, material tracking and site operations.
 
-System supports both:
+Originally developed for HMH, the core software has subsequently been customised and deployed across five paying construction companies, with each implementation tailored to individual business requirements.
 
-VAT Inclusive pricing
-VAT Exclusive pricing
+The platform has been commercially operational since approximately April 2026.
 
-Each item:
+## Core Features
 
-Can toggle VAT mode
-Automatically calculates totals correctly
-⛽ Fuel Tracking
+### Procurement Automation
 
-Tracks:
+- Digital material requests.
+- Material request approval workflows.
+- Automated supplier email notifications.
+- Supplier quotation submissions.
+- Quotation review and approval.
+- Purchase order management.
+- Procurement status tracking.
 
-Equipment fuel usage
-Delivery vehicles
-Generators
+### Construction Site Management
 
-Includes:
+- Material delivery tracking.
+- On-site material consumption monitoring.
+- Centralised construction material records.
+- Operational visibility across construction sites.
+- Management reporting.
 
-Litres used
-Cost per litre
-Total cost (auto-calculated)
-Linked to project/site
-🔐 Authentication
-Role-based access:
-Owner
-Office Admin
-Office User
-Site Manager
-Site Staff
-First login:
-Users must set their own password
-Forced redirect to /set-password
-📦 File Upload Support
+### Business Administration
 
-Supports:
+- User management and access permissions.
+- Client-specific workflow configuration.
+- Centralised operational records.
+- Digital document management.
 
-Images (site photos, delivery proof)
-PDFs (invoices, POs)
-Spreadsheets (BOQs)
-🧪 Demo Data
+## Commercial Deployment
 
-Seed script creates:
+| Metric | Details |
+|---|---|
+| Production status | Operational |
+| Paying client organisations | 5 |
+| Users per organisation | Approximately 4–18 |
+| Initial commercial deployment | April 2026 |
+| Development model | Shared core codebase with client-specific customisation |
 
-Projects, sites, lots
-BOQs
-Suppliers
-Purchase orders
-Deliveries
-Stock usage
-Fuel logs
-Payments & invoices
-▶️ Running Locally
-Backend
-cd hmh-backend
-python -m venv .venv
-.venv\Scripts\activate   # Windows
+## Engineering Responsibilities
 
-pip install -r requirements.txt
-uvicorn main:app --reload
-Frontend
-cd hmh-frontend
-npm install
-npm run dev
-🌐 Deployment (Demo Setup)
-Database: Render PostgreSQL
-Backend: Render Web Service
-Frontend: Vercel
-📊 Demo Goal
+Developed and maintained independently by Mohammed Moosa, with end-to-end responsibility for:
 
-This system is built to demonstrate:
+- Software architecture.
+- Database design and management.
+- Backend development and business logic.
+- Frontend development.
+- Workflow automation.
+- Authentication and access management.
+- Testing and debugging.
+- Cloud deployment and production maintenance.
+- Client-specific customisation.
 
-Full construction workflow digitization
-Real-time site → office data sync
-Procurement automation
-Cost tracking (materials + fuel)
-📌 Status
+AI-assisted development tools are incorporated into the engineering workflow to support implementation, debugging, testing and documentation.
 
-🚧 Demo Version (V1) Complete
-🚀 Production Version Planned
+## Repository Information
+
+This repository represents the original HMH implementation.
+
+Four additional client-specific implementations are maintained in private repositories to protect proprietary intellectual property and client confidentiality.
+
+## Development Status
+
+**Production — Active maintenance and ongoing development.**
+
+## Developer
+
+**Mohammed Moosa**
+
+Founder and Software Developer — NextGen Intelligence
+
+- Website: https://nextgenintelligence.co.za
+- LinkedIn: https://www.linkedin.com/in/mohammedmoosa1
+
+## Intellectual Property
+
+Public visibility of this repository does not constitute permission to reproduce, redistribute or commercially exploit proprietary software. Applicable licensing terms and intellectual property rights remain reserved.
