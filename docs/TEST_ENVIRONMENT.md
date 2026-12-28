@@ -58,6 +58,12 @@ synthetic portfolio, validates financial and fuel integrity, enables RLS on
 all public tables, revokes Data API table privileges from `anon` and
 `authenticated`, and ensures the required storage buckets exist.
 
+The seeder also generates sample PDFs (quotations, orders, delivery notes,
+invoices, proofs of payment) and stores them through the app's own storage, so
+against the hosted environment `SUPABASE_URL` and `SUPABASE_SERVICE_KEY` for the
+TEST project must be set too. Set `HMH_TEST_SEED_DOCUMENTS=false` to skip them.
+Dates are relative to the day it runs: re-seed shortly before a presentation.
+
 ## TEST accounts
 
 All seeded accounts use password `HMH-Test-2026!`. Primary presentation users:

@@ -2,7 +2,7 @@
 
 This script is intentionally tied to a dedicated Supabase TEST project.  It
 refuses to run unless all safety gates pass, clears only the guarded TEST
-database, and then recreates a deterministic synthetic portfolio.
+database, and then recreates a deterministic portfolio.
 
 Required environment variables::
 
@@ -40,6 +40,7 @@ import app.models  # noqa: F401,E402 - registers every ORM table
 import app.models.municipality_invoice  # noqa: F401,E402 - omitted from app.models.__init__
 from app.core.security import hash_password  # noqa: E402
 from app.db.base import Base  # noqa: E402
+from government_housing_showcase import seed_showcase  # noqa: E402
 
 
 SEED_BATCH = "government_housing_test_v1"
@@ -140,10 +141,10 @@ def clear_business_data(db: Session) -> None:
 
 PROJECTS = [
     {
-        "code": "TEST-KZN-BNG-04",
+        "code": "KZN-BNG-04",
         "name": "KwaMashu BNG Housing Phase 4",
         "province": "KwaZulu-Natal",
-        "municipality": "Fictional eThekwini North Housing Directorate",
+        "municipality": "North Coast Housing Directorate",
         "location": "KwaMashu Extension 12, KwaZulu-Natal",
         "units": 96,
         "progress": 82,
@@ -157,10 +158,10 @@ PROJECTS = [
         "scenario": "Healthy project: on programme, procurement stable, unit completions accelerating.",
     },
     {
-        "code": "TEST-GP-TEM-34",
+        "code": "GP-TEM-34",
         "name": "Tembisa Extension 34 Social Housing",
         "province": "Gauteng",
-        "municipality": "Fictional Ekurhuleni Housing Delivery Unit",
+        "municipality": "East Reef Housing Delivery Unit",
         "location": "Tembisa Extension 34, Gauteng",
         "units": 84,
         "progress": 58,
@@ -174,10 +175,10 @@ PROJECTS = [
         "scenario": "Procurement delay: roof timber and window packages await final approval.",
     },
     {
-        "code": "TEST-EC-LUS-02",
+        "code": "EC-LUS-02",
         "name": "Lusikisiki Rural Housing Programme 02",
         "province": "Eastern Cape",
-        "municipality": "Fictional OR Tambo Rural Settlements Agency",
+        "municipality": "Wild Coast Rural Settlements Agency",
         "location": "Lusikisiki Cluster 7, Eastern Cape",
         "units": 72,
         "progress": 29,
@@ -191,10 +192,10 @@ PROJECTS = [
         "scenario": "Fuel concern: excavator and water tanker consumption exceed expected norms.",
     },
     {
-        "code": "TEST-MP-EMA-11",
+        "code": "MP-EMA-11",
         "name": "Emalahleni Integrated Housing Development 11",
         "province": "Mpumalanga",
-        "municipality": "Fictional Nkangala Human Settlements Programme Office",
+        "municipality": "Highveld Human Settlements Office",
         "location": "Emalahleni South, Mpumalanga",
         "units": 100,
         "progress": 46,
@@ -208,10 +209,10 @@ PROJECTS = [
         "scenario": "Cost overrun risk: reinforcement, roads and stormwater packages are under pressure.",
     },
     {
-        "code": "TEST-LP-POL-08",
+        "code": "LP-POL-08",
         "name": "Polokwane Serviced Stands and Top Structures 08",
         "province": "Limpopo",
-        "municipality": "Fictional Capricorn Housing Implementation Office",
+        "municipality": "Northern Bushveld Housing Office",
         "location": "Polokwane Extension 106, Limpopo",
         "units": 64,
         "progress": 92,
@@ -225,10 +226,10 @@ PROJECTS = [
         "scenario": "Near completion: snagging is active and close-out certificates remain outstanding.",
     },
     {
-        "code": "TEST-FS-BOT-03",
+        "code": "FS-BOT-03",
         "name": "Botshabelo Community Housing Phase 3",
         "province": "Free State",
-        "municipality": "Fictional Mangaung Community Housing Directorate",
+        "municipality": "Central Plains Community Housing Directorate",
         "location": "Botshabelo Section H, Free State",
         "units": 58,
         "progress": 100,
@@ -242,10 +243,10 @@ PROJECTS = [
         "scenario": "Completed works: defects-liability inspections and final account close-out remain.",
     },
     {
-        "code": "TEST-NW-RUS-06",
+        "code": "NW-RUS-06",
         "name": "Rustenburg Affordable Housing Package 06",
         "province": "North West",
-        "municipality": "Fictional Bojanala Housing Development Unit",
+        "municipality": "Platinum Belt Housing Development Unit",
         "location": "Rustenburg East, North West",
         "units": 88,
         "progress": 18,
@@ -307,24 +308,42 @@ BOQ_ITEMS = [
 
 
 SUPPLIERS = [
-    ("TST-AGG", "Ubuntu Aggregates Test Supplies", "Aggregates and sand"),
-    ("TST-CEM", "Sisonke Cement Distribution Test", "Cement"),
-    ("TST-BRK", "Mzanzi Block and Brick Test Works", "Bricks and blocks"),
-    ("TST-STL", "Imbokodo Reinforcing Test Steel", "Reinforcing steel and mesh"),
-    ("TST-ROF", "Khanyisa Roofing Test Systems", "Roof trusses and sheeting"),
-    ("TST-PLB", "Amanzi Plumbing Test Merchants", "Plumbing and sanitaryware"),
-    ("TST-ELC", "Lethabo Electrical Test Wholesalers", "Electrical material"),
-    ("TST-HDW", "Vuka Hardware Test Depot", "General hardware"),
-    ("TST-PNT", "Spectrum Coatings Test SA", "Paint and coatings"),
-    ("TST-TIL", "Ndlovu Tile and Floor Test Centre", "Tiles and flooring"),
-    ("TST-FUL", "Masakhane Fuel Test Logistics", "Bulk diesel"),
-    ("TST-PLT", "Siyakhula Plant Hire Test Services", "Plant hire"),
-    ("TST-TRN", "Bophelo Transport Test Solutions", "Transport"),
-    ("TST-PPE", "SafeSite PPE Test Distributors", "PPE"),
-    ("TST-SEC", "Qapha Test Site Security", "Security"),
-    ("TST-SUB", "Thuthukani Building Teams Test", "Building subcontractor"),
-    ("TST-CIV", "Ikusasa Civils Test Contractors", "Civil subcontractor"),
-    ("TST-WIN", "Amandla Window and Door Test Fabricators", "Windows and doors"),
+    ("TST-AGG", "Ubuntu Aggregates Supplies", "Aggregates and sand"),
+    ("TST-CEM", "Sisonke Cement Distribution", "Cement"),
+    ("TST-BRK", "Mzanzi Block and Brick Works", "Bricks and blocks"),
+    ("TST-STL", "Imbokodo Reinforcing Steel", "Reinforcing steel and mesh"),
+    ("TST-ROF", "Khanyisa Roofing Systems", "Roof trusses and sheeting"),
+    ("TST-PLB", "Amanzi Plumbing Merchants", "Plumbing and sanitaryware"),
+    ("TST-ELC", "Lethabo Electrical Wholesalers", "Electrical material"),
+    ("TST-HDW", "Vuka Hardware Depot", "General hardware"),
+    ("TST-PNT", "Spectrum Coatings SA", "Paint and coatings"),
+    ("TST-TIL", "Ndlovu Tile and Floor Centre", "Tiles and flooring"),
+    ("TST-FUL", "Masakhane Fuel Logistics", "Bulk diesel"),
+    ("TST-PLT", "Siyakhula Plant Hire Services", "Plant hire"),
+    ("TST-TRN", "Bophelo Transport Solutions", "Transport"),
+    ("TST-PPE", "SafeSite PPE Distributors", "PPE"),
+    ("TST-SEC", "Qapha Site Security", "Security"),
+    ("TST-SUB", "Thuthukani Building Teams", "Building subcontractor"),
+    ("TST-CIV", "Ikusasa Civils Contractors", "Civil subcontractor"),
+    ("TST-WIN", "Amandla Window and Door Fabricators", "Windows and doors"),
+]
+
+
+COMPANIES = [
+    ("Ubuntu Housing & Infrastructure Contractors (Pty) Ltd", "office"),
+    ("Masingita Civils and Roads (Pty) Ltd", "civils"),
+    ("Ikhaya Property Development (Pty) Ltd", "development"),
+]
+
+CONTACTS = [
+    "Johan Steyn", "Priya Govender", "Musa Khoza", "Anita Botha", "Lindiwe Maseko",
+    "Craig Daniels", "Fatima Essop", "Vusi Mahlaba", "Elize Marais", "Sello Motaung",
+]
+
+DRIVERS = [
+    "Bongani Mkhize", "Pieter Louw", "Samuel Tau", "Jabu Sithole", "Ricardo Adams",
+    "Lucky Baloyi", "Moses Phiri", "Gert Venter", "Sandile Gumede", "Collen Mabasa",
+    "Thulani Zwane", "Ashwin Pillay", "Petrus Molapo",
 ]
 
 
@@ -386,22 +405,23 @@ def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
         )
     counts["users"] += insert_rows(db, "users", user_rows)
 
-    company_id = sid("company", SEED_BATCH)
+    company_ids = [sid("company", name) for name, _ in COMPANIES]
     counts["companies"] += insert_rows(
         db,
         "companies",
         [
             {
-                "id": company_id,
-                "name": "Ubuntu Housing & Infrastructure Contractors (Pty) Ltd — TEST DATA",
-                "registration_number": "TEST/2018/123456/07",
-                "contact_email": "office@ubuntu-housing.invalid",
-                "contact_phone": "+27000000000",
-                "address": "100 Test Avenue, Johannesburg, 2001",
-                "notes": f"Synthetic contractor | seed_batch={SEED_BATCH}",
+                "id": company_ids[idx],
+                "name": name,
+                "registration_number": f"20{18 + idx}/1234{56 + idx}/07",
+                "contact_email": f"{mailbox}@ubuntu-housing.invalid",
+                "contact_phone": f"+2700000{idx:04d}",
+                "address": f"{100 + idx * 10} Example Avenue, Johannesburg, 2001",
+                "notes": None,
                 "created_at": NOW - timedelta(days=365),
                 "updated_at": NOW,
             }
+            for idx, (name, mailbox) in enumerate(COMPANIES)
         ],
     )
 
@@ -412,12 +432,12 @@ def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
                 "id": sid("supplier", code),
                 "name": name,
                 "code": code,
-                "contact_name": f"Test Contact {idx + 1}",
-                "contact_person": f"Test Contact {idx + 1}",
+                "contact_name": CONTACTS[idx % len(CONTACTS)],
+                "contact_person": CONTACTS[idx % len(CONTACTS)],
                 "email": f"orders.{code.lower()}@suppliers.invalid",
                 "phone": f"+2700002{idx:04d}",
                 "whatsapp_number": None,
-                "address": f"{20 + idx} Synthetic Industrial Road, South Africa",
+                "address": f"{20 + idx} Industrial Road, South Africa",
                 "vat_number": f"4{idx + 10:09d}",
                 "bank_name": None,
                 "bank_account": None,
@@ -428,7 +448,7 @@ def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
                 "pricing_method": "EX_VAT",
                 "default_vat_rate": money(15),
                 "is_active": True,
-                "notes": f"TEST DATA | {category} | No real banking or contact details",
+                "notes": f"{category}",
                 "created_at": NOW - timedelta(days=350 - idx),
                 "updated_at": NOW,
             }
@@ -439,10 +459,11 @@ def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
         "company_supplier_links",
         [
             {
-                "id": sid("company-supplier", code),
+                "id": sid("company-supplier", company_id, code),
                 "company_id": company_id,
                 "supplier_id": sid("supplier", code),
             }
+            for company_id in company_ids
             for code, _, _ in SUPPLIERS
         ],
     )
@@ -470,7 +491,7 @@ def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
             {
                 "id": sid("item-category", name),
                 "name": name,
-                "description": f"TEST DATA | {name}",
+                "description": f"{name}",
                 "is_active": True,
                 "created_at": NOW - timedelta(days=360),
                 "updated_at": NOW,
@@ -491,13 +512,17 @@ def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
                 "is_active": True,
                 "requires_remaining_photo": category in {"Concrete", "Reinforcing"},
                 "is_high_risk": category in {"Reinforcing", "Roads and Stormwater"},
-                "notes": f"TEST DATA | benchmark rate R{rate:,.2f}",
+                "notes": f"benchmark rate R{rate:,.2f}",
                 "created_at": NOW - timedelta(days=360),
                 "updated_at": NOW,
             }
         )
     counts["items"] += insert_rows(db, "items", item_rows)
-    return {"owner_id": owner_id, "company_id": company_id}
+    return {"owner_id": owner_id, "company_ids": company_ids}
+
+
+def lot_uuid(code: str, lot_index: int) -> uuid.UUID:
+    return sid("lot", code, f"{(lot_index // 25) + 1:02d}-{(lot_index % 25) + 1:03d}")
 
 
 def unit_progress(project_progress: int, lot_index: int, project_index: int) -> int:
@@ -510,7 +535,7 @@ def unit_progress(project_progress: int, lot_index: int, project_index: int) -> 
 
 def seed_projects_and_progress(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
     owner_id = ctx["owner_id"]
-    company_id = ctx["company_id"]
+    company_ids = ctx["company_ids"]
     project_rows: list[dict[str, Any]] = []
     site_rows: list[dict[str, Any]] = []
     lot_rows: list[dict[str, Any]] = []
@@ -523,10 +548,10 @@ def seed_projects_and_progress(db: Session, ctx: dict[str, Any], counts: Counter
         start = TODAY - timedelta(days=spec["start_days"])
         finish = TODAY + timedelta(days=spec["finish_days"])
         description = (
-            f"TEST DATA — Synthetic public-sector housing contract. {spec['scenario']} "
-            f"Synthetic contract value R{spec['contract']:,.0f}; approved delivery budget "
+            f"Public-sector housing contract. {spec['scenario']} "
+            f"Contract value R{spec['contract']:,.0f}; approved delivery budget "
             f"R{spec['budget']:,.0f}; forecast final cost R{spec['forecast']:,.0f}. "
-            f"No real tender award is represented. seed_batch={SEED_BATCH}"
+            ""
         )
         project_rows.append(
             {
@@ -535,8 +560,8 @@ def seed_projects_and_progress(db: Session, ctx: dict[str, Any], counts: Counter
                 "code": spec["code"],
                 "description": description,
                 "location": spec["location"],
-                "client_name": spec["municipality"] + " — SYNTHETIC",
-                "company_id": company_id,
+                "client_name": spec["municipality"] + "",
+                "company_id": company_ids[pidx % len(company_ids)],
                 "start_date": start,
                 "estimated_end_date": finish,
                 "go_live_date": start + timedelta(days=14),
@@ -640,7 +665,7 @@ def seed_projects_and_progress(db: Session, ctx: dict[str, Any], counts: Counter
                     "expected_completion_date": finish - timedelta(days=lidx % 20),
                     "actual_completion_date": completed_date,
                     "budgeted_cost": money(spec["budget"] / spec["units"] * 0.82),
-                    "notes": f"TEST DATA | {progress}% | Current stage: {current_stage} | Synthetic Record",
+                    "notes": f"{progress}% | Current stage: {current_stage}",
                     "created_at": stamp(lot_start),
                     "updated_at": NOW - timedelta(days=lidx % 11),
                 }
@@ -676,9 +701,9 @@ def seed_projects_and_progress(db: Session, ctx: dict[str, Any], counts: Counter
                         "inspection_required": sequence in {3, 4, 9, 12, 13},
                         "certification_required": sequence in {3, 4, 9, 13},
                         "ready_for_labour_payment": stage_progress == 100,
-                        "notes": "TEST DATA — synthetic milestone history",
-                        "completion_notes": "Quality check passed against synthetic inspection checklist" if completed_at else None,
-                        "completed_by_name": "Synthetic Site Quality Team" if completed_at else None,
+                        "notes": "milestone history",
+                        "completion_notes": "Quality check passed against inspection checklist" if completed_at else None,
+                        "completed_by_name": "Site Quality Team" if completed_at else None,
                         "progress_pct": stage_progress,
                         "blocked_reason": "Material approval or weather delay under review" if blocked else None,
                         "planned_completion_date": planned,
@@ -710,15 +735,15 @@ def seed_boq(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
             {
                 "id": header_id,
                 "project_id": project_id,
-                "version_name": "Approved Contract BOQ — TEST v1",
-                "source_file_name": f"{spec['code']}_synthetic_boq.xlsx",
+                "version_name": "Approved Contract BOQ v1",
+                "source_file_name": f"{spec['code']}_boq.xlsx",
                 "source_type": "EXCEL_IMPORT",
                 "status": "ACTIVE",
                 "is_active_version": True,
                 "is_template": False,
                 "uploaded_by": owner_id,
                 "uploaded_at": imported_at,
-                "notes": f"TEST DATA | Synthetic BOQ | seed_batch={SEED_BATCH}",
+                "notes": f"BOQ",
             }
         )
         categories: dict[str, uuid.UUID] = {}
@@ -733,7 +758,7 @@ def seed_boq(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     "stage_id": sid("stage", STAGES[stage_index][0]),
                     "section_name": category,
                     "sequence_order": sequence,
-                    "notes": "TEST DATA — synthetic tender section",
+                    "notes": "tender section",
                     "created_at": imported_at,
                     "updated_at": imported_at,
                 }
@@ -741,52 +766,97 @@ def seed_boq(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
         for iidx, (category, description, unit, per_unit_qty, rate) in enumerate(BOQ_ITEMS):
             regional_factor = Decimal(str(1 + (pidx - 3) * 0.012))
             planned_rate = money(Decimal(str(rate)) * regional_factor)
-            planned_qty = Decimal(str(per_unit_qty * spec["units"])).quantize(Decimal("0.001"))
-            boq_rows.append(
-                {
-                    "id": sid("boq-item", spec["code"], iidx),
-                    "boq_section_id": categories[category],
-                    "project_id": project_id,
-                    "site_id": sid("site", spec["code"], "main"),
-                    "lot_id": None,
-                    "stage_id": sid("stage", STAGES[min(iidx // 2, len(STAGES) - 1)][0]),
-                    "item_id": sid("item", iidx),
-                    "supplier_id": None,
-                    "raw_description": description,
-                    "normalized_description": description.lower(),
-                    "specification": "Synthetic BNG housing specification for presentation use only",
-                    "item_type": "SERVICE" if category == "Preliminaries" else "MATERIAL",
-                    "unit": unit,
-                    "planned_quantity": planned_qty,
-                    "planned_rate": planned_rate,
-                    "sort_order": iidx + 1,
-                    "is_active": True,
-                    "notes": "TEST DATA",
-                    "created_at": imported_at,
-                    "updated_at": NOW,
-                }
-            )
+            planned_qty = Decimal(str(per_unit_qty)).quantize(Decimal("0.001"))
+            for lidx in range(spec["units"]):
+                boq_rows.append(
+                    {
+                        "id": sid("boq-item", spec["code"], lidx, iidx),
+                        "boq_section_id": categories[category],
+                        "project_id": project_id,
+                        "site_id": sid("site", spec["code"], "main"),
+                        "lot_id": lot_uuid(spec["code"], lidx),
+                        "stage_id": sid("stage", STAGES[min(iidx // 2, len(STAGES) - 1)][0]),
+                        "item_id": sid("item", iidx),
+                        "supplier_id": None,
+                        "raw_description": description,
+                        "normalized_description": description.lower(),
+                        "specification": "BNG housing specification for presentation use only",
+                        "item_type": "SERVICE" if category == "Preliminaries" else "MATERIAL",
+                        "unit": unit,
+                        "planned_quantity": planned_qty,
+                        "planned_rate": planned_rate,
+                        "sort_order": iidx + 1,
+                        "is_active": True,
+                        "notes": None,
+                        "created_at": imported_at,
+                        "updated_at": NOW,
+                    }
+                )
     counts["boq_headers"] += insert_rows(db, "boq_headers", header_rows)
     counts["boq_sections"] += insert_rows(db, "boq_sections", section_rows)
     counts["boq_items"] += insert_rows(db, "boq_items", boq_rows)
 
 
+REQUESTS_PER_PROJECT = 40
+# Items ordered together, and which suppliers quote for them.
+ORDER_BUNDLES = [
+    ((1, 2), (0, 16, 11)), ((3, 4), (1, 0, 7)), ((5, 6), (3, 7, 1)), ((7, 8), (2, 7, 0)),
+    ((9, 10), (4, 7, 3)), ((11, 12), (17, 7, 4)), ((13, 14), (1, 7, 8)), ((15,), (8, 7, 9)),
+    ((16, 17), (5, 7, 9)), ((18,), (6, 7, 5)), ((19,), (9, 7, 8)), ((20,), (7, 4, 8)),
+    ((21, 22), (5, 16, 7)), ((23,), (16, 0, 11)),
+]
+
+
 def procurement_status(spec: dict[str, Any], index: int) -> str:
-    if index < 8:
+    """Newest requests are still moving through approval; older ones are ordered."""
+    age = REQUESTS_PER_PROJECT - 1 - index
+    if spec["status"] == "COMPLETED":
         return "CONVERTED_TO_PO"
-    if index < 10:
-        return "APPROVED"
-    if spec["code"] == "TEST-GP-TEM-34" and index < 15:
+    if spec["code"] == "GP-TEM-34" and age in {8, 9}:
         return "PENDING_APPROVAL"
-    if index in {10, 11, 12}:
-        return "PENDING_APPROVAL"
-    if index == 13:
+    if age < 2:
+        return "DRAFT"
+    if age < 4:
         return "SUBMITTED"
-    if index == 14:
+    if age < 7:
+        return "PENDING_APPROVAL"
+    if age == 7:
         return "REJECTED"
-    if index == 15:
+    if age < 11:
         return "APPROVED"
-    return "DRAFT"
+    return "CONVERTED_TO_PO"
+
+
+def request_date(spec: dict[str, Any], index: int) -> date:
+    first = TODAY - timedelta(days=spec["start_days"] - 24)
+    if spec["status"] == "COMPLETED":
+        span = (TODAY - timedelta(days=75) - first).days
+        return first + timedelta(days=int(span * index / (REQUESTS_PER_PROJECT - 1)))
+    age = REQUESTS_PER_PROJECT - 1 - index
+    if age < 11:
+        return TODAY - timedelta(days=1 + age)
+    span = (TODAY - timedelta(days=13) - first).days
+    return first + timedelta(days=int(span * index / (REQUESTS_PER_PROJECT - 12)))
+
+
+def reconciliation_variances(quoted: Decimal, invoiced: Decimal, items: list, short: bool) -> dict[str, Any]:
+    """Same shape as procurement_reconciliation_service.compute_variances."""
+
+    def row(name: str, a_label: str, a: Decimal, b_label: str, b: Decimal) -> dict[str, Any]:
+        diff = round(float(b) - float(a), 2)
+        return {"name": name, "a_label": a_label, "a_value": float(a), "b_label": b_label, "b_value": float(b),
+                "diff": diff, "diff_pct": round(abs(diff) / float(a) * 100, 4) if a else 0.0,
+                "has_variance": abs(diff) > 0.01}
+
+    ordered = sum(qty for _, qty, _ in items)
+    received = ordered - (items[0][1] * Decimal("0.18") if short else Decimal("0"))
+    comparisons = [
+        {"label": "Quotation vs PO", "fields": [row("Gross Amount", "Quotation", quoted, "PO", invoiced)]},
+        {"label": "PO vs Invoice", "fields": [row("Gross Amount", "PO", invoiced, "Invoice", invoiced)]},
+        {"label": "PO vs Delivery", "fields": [row("Total Quantity", "PO Ordered", ordered, "Delivery Received", received)]},
+    ]
+    total = sum(f["has_variance"] for c in comparisons for f in c["fields"])
+    return {"comparisons": comparisons, "has_variance": total > 0, "total_variances": total, "threshold_rands": 0.01}
 
 
 def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
@@ -812,6 +882,10 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
     payment_rows: list[dict[str, Any]] = []
     reconciliation_rows: list[dict[str, Any]] = []
     stock_rows: list[dict[str, Any]] = []
+    usage_rows: list[dict[str, Any]] = []
+    line_rows: list[dict[str, Any]] = []
+    po_link_rows: list[dict[str, Any]] = []
+    delivery_link_rows: list[dict[str, Any]] = []
     audit_rows: list[dict[str, Any]] = []
 
     for pidx, spec in enumerate(PROJECTS):
@@ -820,55 +894,52 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
         store_id = sid("site", spec["code"], "store")
         requester_id = sid("user", STAFF[20 + pidx][1])
         start = TODAY - timedelta(days=spec["start_days"])
-        for midx in range(18):
-            item_a = (midx * 2 + pidx) % len(BOQ_ITEMS)
-            item_b = (item_a + 1) % len(BOQ_ITEMS)
-            first_possible = start + timedelta(days=24)
-            proposed = TODAY - timedelta(days=max(8, 252 - midx * 14 - pidx * 2))
-            request_day = max(first_possible, proposed)
+        for midx in range(REQUESTS_PER_PROJECT):
+            bundle, quoting = ORDER_BUNDLES[(midx * 3 + pidx) % len(ORDER_BUNDLES)]
+            request_day = request_date(spec, midx)
             status = procurement_status(spec, midx)
             mr_id = sid("mr", spec["code"], midx)
-            over_boq = spec["code"] == "TEST-MP-EMA-11" and midx in {5, 9, 15}
+            over_boq = spec["code"] == "MP-EMA-11" and midx in {5, 9, 31}
             rejected = status == "REJECTED"
             approved = status in {"APPROVED", "CONVERTED_TO_PO"}
             needed_by = request_day + timedelta(days=18)
-            if spec["code"] == "TEST-GP-TEM-34" and status == "PENDING_APPROVAL":
+            if spec["code"] == "GP-TEM-34" and status == "PENDING_APPROVAL" and midx < 34:
                 needed_by = TODAY - timedelta(days=4 + midx % 3)
-            supplier_idx = (midx + pidx * 3) % len(SUPPLIERS)
+            supplier_idx = quoting[0]
             mr_rows.append(
                 {
                     "id": mr_id,
-                    "request_number": f"MR-{spec['code'][-5:]}-{midx + 1:03d}",
+                    "request_number": f"MR-{spec['code'].split('-', 1)[1]}-{midx + 1:03d}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "lot_id": None,
                     "requested_by": requester_id,
                     "status": status,
-                    "notes": f"TEST DATA | {BOQ_ITEMS[item_a][0]} procurement batch | Synthetic Record",
+                    "notes": f"{BOQ_ITEMS[bundle[0]][0]} procurement batch",
                     "is_active": True,
-                    "stage_id": sid("stage", STAGES[min(midx // 2, len(STAGES) - 1)][0]),
+                    "stage_id": sid("stage", STAGES[min(midx * len(STAGES) // REQUESTS_PER_PROJECT, len(STAGES) - 1)][0]),
                     "preferred_supplier_id": sid("supplier", SUPPLIERS[supplier_idx][0]),
                     "requested_date": stamp(request_day, 8),
                     "needed_by_date": needed_by,
                     "reviewed_by": admin_id if approved or rejected else None,
-                    "reviewed_at": stamp(request_day + timedelta(days=1), 13) if approved or rejected else None,
+                    "reviewed_at": stamp(request_day + timedelta(days=1), 9) if approved or rejected else None,
                     "rejection_reason": "Quantity and specification require correction before resubmission" if rejected else None,
-                    "priority": "HIGH" if needed_by <= TODAY else ("URGENT" if midx == 15 else "NORMAL"),
+                    "priority": "HIGH" if over_boq else ("URGENT" if midx % 9 == 4 else "LOW" if midx % 7 == 3 else "NORMAL"),
                     "delivery_destination": "SITE_STORE",
                     "over_boq": over_boq,
                     "over_boq_reason": "Roads and reinforcement quantity exceeds current allowance" if over_boq else None,
                     "approved_by": procurement_id if approved else None,
-                    "approved_at": stamp(request_day + timedelta(days=3), 10) if approved else None,
-                    "converted_to_po_at": stamp(request_day + timedelta(days=7), 11) if status == "CONVERTED_TO_PO" else None,
+                    "approved_at": stamp(request_day + timedelta(days=1), 14) if approved else None,
+                    "converted_to_po_at": stamp(request_day + timedelta(days=4), 9) if status == "CONVERTED_TO_PO" else None,
                     "issuing_company": "HMH_GROUP",
                     "procurement_category": "MATERIAL",
                     "created_at": stamp(request_day, 8),
-                    "updated_at": stamp(request_day + timedelta(days=3 if approved else 1), 11),
+                    "updated_at": stamp(request_day + timedelta(days=1 if approved else 0), 15),
                 }
             )
 
             item_payload: list[tuple[int, Decimal, Decimal]] = []
-            for line, item_idx in enumerate((item_a, item_b), start=1):
+            for line, item_idx in enumerate(bundle, start=1):
                 _, description, unit, per_unit_qty, rate = BOQ_ITEMS[item_idx]
                 share = Decimal(str(0.045 + (midx % 4) * 0.012))
                 qty = Decimal(str(per_unit_qty * spec["units"])) * share
@@ -882,7 +953,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                         "request_id": mr_id,
                         "material_request_id": mr_id,
                         "item_id": sid("item", item_idx),
-                        "boq_item_id": sid("boq-item", spec["code"], item_idx),
+                        "boq_item_id": None,
                         "description": description,
                         "quantity_requested": qty,
                         "quantity_approved": approved_qty,
@@ -890,10 +961,10 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                         "approved_quantity": approved_qty,
                         "over_boq_quantity": qty * Decimal("0.12") if over_boq else Decimal("0"),
                         "unit": unit,
-                        "remarks": "TEST DATA — synthetic quantity",
+                        "remarks": "quantity",
                         "preferred_supplier_id": sid("supplier", SUPPLIERS[supplier_idx][0]),
                         "extra_reason_type": "BREAKAGE" if over_boq and line == 1 else None,
-                        "extra_reason_notes": "Additional reinforcement due to revised synthetic civil detail" if over_boq and line == 1 else None,
+                        "extra_reason_notes": "Additional reinforcement due to revised civil detail" if over_boq and line == 1 else None,
                         "created_at": stamp(request_day, 8),
                     }
                 )
@@ -906,7 +977,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                             "id": sid("mr-approval", mr_id, aidx),
                             "mr_id": mr_id,
                             "approved_by": approver,
-                            "approved_at": stamp(request_day + timedelta(days=aidx + 1), 9 + aidx),
+                            "approved_at": stamp(request_day + timedelta(days=1), 9 + aidx * 2),
                             "is_override": False,
                             "notes": ["Quantity checked against programme", "Budget availability confirmed", "Supplier documents verified"][aidx],
                         }
@@ -919,11 +990,11 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
             quote_ids: list[uuid.UUID] = []
             quote_totals: list[Decimal] = []
             winner = (midx + pidx) % 3
-            cost_risk_factor = Decimal("2.35") if spec["code"] == "TEST-MP-EMA-11" and midx in {5, 9} else Decimal("1")
+            cost_risk_factor = Decimal("2.35") if spec["code"] == "MP-EMA-11" and midx in {5, 9} else Decimal("1")
             for qidx in range(3):
-                candidate_idx = (supplier_idx + qidx) % len(SUPPLIERS)
-                factor = [Decimal("1.045"), Decimal("0.982"), Decimal("1.018")][(qidx - winner) % 3]
-                total = sum(qty * rate for _, qty, rate in item_payload) * factor * cost_risk_factor
+                candidate_idx = quoting[qidx]
+                factor = [Decimal("0.982"), Decimal("1.018"), Decimal("1.045")][(qidx - winner) % 3]
+                total = sum(money(qty * money(rate * factor * cost_risk_factor)) for _, qty, rate in item_payload)
                 net = money(total)
                 vat = money(net * Decimal("0.15"))
                 quote_id = sid("quotation", spec["code"], midx, qidx)
@@ -932,21 +1003,21 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                 quotation_rows.append(
                     {
                         "id": quote_id,
-                        "quote_number": f"QT-{spec['code'][-5:]}-{midx + 1:03d}-{qidx + 1}",
+                        "quote_number": f"QT-{spec['code'].split('-', 1)[1]}-{midx + 1:03d}-{qidx + 1}",
                         "supplier_id": sid("supplier", SUPPLIERS[candidate_idx][0]),
                         "project_id": project_id,
                         "material_request_id": mr_id,
                         "status": "APPROVED" if qidx == winner else "REJECTED",
-                        "quote_date": request_day + timedelta(days=4),
-                        "expiry_date": request_day + timedelta(days=34),
+                        "quote_date": request_day + timedelta(days=2),
+                        "expiry_date": request_day + timedelta(days=32),
                         "net_amount": net,
                         "vat_amount": vat,
                         "gross_amount": net + vat,
                         "vat_rate_used": money(15),
-                        "notes": "TEST DATA | Synthetic supplier quotation comparison",
+                        "notes": "supplier quotation comparison",
                         "created_by": procurement_id,
-                        "created_at": stamp(request_day + timedelta(days=4)),
-                        "updated_at": stamp(request_day + timedelta(days=6)),
+                        "created_at": stamp(request_day + timedelta(days=2)),
+                        "updated_at": stamp(request_day + timedelta(days=3)),
                     }
                 )
 
@@ -954,14 +1025,20 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                 continue
 
             po_id = sid("po", spec["code"], midx)
-            po_day = request_day + timedelta(days=8)
-            selected_supplier_idx = (supplier_idx + winner) % len(SUPPLIERS)
+            po_day = request_day + timedelta(days=4)
+            delivery_day = po_day + timedelta(days=7 + midx % 5)
+            delivered = delivery_day < TODAY
+            invoice_day = delivery_day + timedelta(days=2 + midx % 3)
+            invoiced = invoice_day <= TODAY
+            payment_day = invoice_day + timedelta(days=21 + midx % 6)
+            discrepancy = delivered and midx % 11 == 6
+            selected_supplier_idx = quoting[winner]
             selected_total = quote_totals[winner]
-            po_status = "RECEIVED" if midx < 7 else "SENT"
+            po_status = "PARTIALLY_RECEIVED" if discrepancy else "RECEIVED" if delivered else ("ORDERED" if midx % 2 else "SENT")
             po_rows.append(
                 {
                     "id": po_id,
-                    "po_number": f"PO-{spec['code'][-5:]}-{midx + 1:03d}",
+                    "po_number": f"PO-{spec['code'].split('-', 1)[1]}-{midx + 1:03d}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "supplier_id": sid("supplier", SUPPLIERS[selected_supplier_idx][0]),
@@ -973,11 +1050,11 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     "total_amount": selected_total,
                     "expected_delivery_date": po_day + timedelta(days=12),
                     "delivery_address": spec["location"],
-                    "notes": "TEST DATA — synthetic purchase order; no external dispatch",
+                    "notes": "purchase order",
                     "created_by": procurement_id,
                     "po_date": stamp(po_day),
                     "approved_by": admin_id,
-                    "sent_at": stamp(po_day + timedelta(days=1)) if po_status == "SENT" else stamp(po_day),
+                    "sent_at": stamp(po_day, 11),
                     "delivery_destination": "SITE_STORE",
                     "quotation_id": quote_ids[winner],
                     "issuing_company": "HMH_GROUP",
@@ -987,9 +1064,9 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                 }
             )
             for qidx in range(3):
-                candidate_idx = (supplier_idx + qidx) % len(SUPPLIERS)
+                candidate_idx = quoting[qidx]
                 for line, (item_idx, qty, rate) in enumerate(item_payload, start=1):
-                    unit_price = money(rate * ([Decimal("1.045"), Decimal("0.982"), Decimal("1.018")][(qidx - winner) % 3]) * cost_risk_factor)
+                    unit_price = money(rate * ([Decimal("0.982"), Decimal("1.018"), Decimal("1.045")][(qidx - winner) % 3]) * cost_risk_factor)
                     mr_quote_id = sid("mr-quote", spec["code"], midx, qidx, line)
                     mr_quote_rows.append(
                         {
@@ -1004,7 +1081,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                             "total_price": money(qty * unit_price),
                             "delivery_date": po_day + timedelta(days=10 + qidx * 2),
                             "validity_date": po_day + timedelta(days=28),
-                            "notes": "TEST DATA | selected on balanced price and delivery" if qidx == winner else "TEST DATA | alternate quote",
+                            "notes": "selected on balanced price and delivery" if qidx == winner else "alternate quote",
                             "is_selected": qidx == winner,
                             "created_by": procurement_id,
                             "source": "MANUAL",
@@ -1014,7 +1091,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                             "rejected_at": None if qidx == winner else stamp(po_day - timedelta(days=1)),
                             "approved_at": stamp(po_day - timedelta(days=1)) if qidx == winner else None,
                             "purchase_order_id": po_id if qidx == winner else None,
-                            "created_at": stamp(request_day + timedelta(days=4)),
+                            "created_at": stamp(request_day + timedelta(days=2)),
                         }
                     )
                     if qidx == winner:
@@ -1024,55 +1101,53 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                                     "id": sid("mr-quote-vote", mr_quote_id, vidx),
                                     "quote_id": mr_quote_id,
                                     "voted_by": voter,
-                                    "voted_at": stamp(request_day + timedelta(days=5 + vidx), 9 + vidx),
+                                    "voted_at": stamp(request_day + timedelta(days=3), 9 + vidx),
                                     "is_override": False,
                                     "notes": "Commercial and technical review complete",
                                 }
                             )
 
             for line, (item_idx, qty, rate) in enumerate(item_payload, start=1):
-                adjusted_rate = money(rate * cost_risk_factor * Decimal("0.982"))
+                adjusted_rate = money(rate * Decimal("0.982") * cost_risk_factor)
                 po_item_rows.append(
                     {
                         "id": sid("po-item", spec["code"], midx, line),
                         "purchase_order_id": po_id,
                         "item_id": sid("item", item_idx),
-                        "boq_item_id": sid("boq-item", spec["code"], item_idx),
+                        "boq_item_id": None,
                         "description": BOQ_ITEMS[item_idx][1],
                         "quantity": qty,
                         "quantity_ordered": qty,
-                        "quantity_received": qty if midx < 7 else Decimal("0"),
+                        "quantity_received": (qty * Decimal("0.82") if discrepancy and line == 1 else qty) if delivered else Decimal("0"),
                         "unit": BOQ_ITEMS[item_idx][2],
                         "unit_price": adjusted_rate,
                         "rate": adjusted_rate,
                         "vat_rate": money(15),
                         "vat_mode": "EXCLUSIVE",
                         "line_total": money(qty * adjusted_rate),
-                        "stage_id": sid("stage", STAGES[min(midx // 2, len(STAGES) - 1)][0]),
+                        "stage_id": sid("stage", STAGES[min(midx * len(STAGES) // REQUESTS_PER_PROJECT, len(STAGES) - 1)][0]),
                         "created_at": stamp(po_day),
                     }
                 )
 
-            if midx >= 7:
+            if not delivered:
                 continue
             delivery_id = sid("delivery", spec["code"], midx)
-            delivery_day = po_day + timedelta(days=9 + midx % 4)
-            discrepancy = midx == 6 and spec["health"] != "GREEN"
             delivery_rows.append(
                 {
                     "id": delivery_id,
-                    "delivery_number": f"DEL-{spec['code'][-5:]}-{midx + 1:03d}",
+                    "delivery_number": f"DEL-{spec['code'].split('-', 1)[1]}-{midx + 1:03d}",
                     "purchase_order_id": po_id,
                     "supplier_id": sid("supplier", SUPPLIERS[selected_supplier_idx][0]),
                     "project_id": project_id,
                     "site_id": site_id,
                     "received_by_user_id": requester_id,
                     "delivery_date": stamp(delivery_day, 11),
-                    "supplier_delivery_note_number": f"SDN-TEST-{pidx + 1}{midx + 1:03d}",
-                    "delivery_status": "PARTIALLY_RECEIVED" if discrepancy else "RECEIVED",
-                    "comments": "Short delivery recorded; balance requested" if discrepancy else "Quantity and condition verified — TEST DATA",
+                    "supplier_delivery_note_number": f"SDN-{pidx + 1}{midx + 1:03d}",
+                    "delivery_status": "PARTIALLY_RECEIVED" if discrepancy else "MATCHED" if invoiced else "RECEIVED",
+                    "comments": "Short delivery recorded; balance requested" if discrepancy else "Quantity and condition verified",
                     "receiver_name": STAFF[20 + pidx][0],
-                    "driver_name": f"Synthetic Driver {pidx + 1}-{midx + 1}",
+                    "driver_name": DRIVERS[(pidx * 5 + midx) % len(DRIVERS)],
                     "is_active": True,
                     "created_at": stamp(delivery_day, 11),
                     "updated_at": stamp(delivery_day, 12),
@@ -1086,7 +1161,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                         "delivery_id": delivery_id,
                         "purchase_order_item_id": sid("po-item", spec["code"], midx, line),
                         "item_id": sid("item", item_idx),
-                        "boq_item_id": sid("boq-item", spec["code"], item_idx),
+                        "boq_item_id": None,
                         "description": BOQ_ITEMS[item_idx][1],
                         "quantity_expected": qty,
                         "quantity_received": received,
@@ -1099,33 +1174,79 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     {
                         "id": sid("stock-delivery", spec["code"], midx, line),
                         "project_id": project_id,
-                        "site_id": store_id,
+                        "site_id": None,
                         "lot_id": None,
                         "item_id": sid("item", item_idx),
-                        "boq_item_id": sid("boq-item", spec["code"], item_idx),
+                        "boq_item_id": None,
                         "movement_type": "DELIVERY_RECEIVED",
                         "reference_type": "delivery",
                         "reference_id": delivery_id,
                         "quantity_in": received,
                         "quantity_out": Decimal("0"),
                         "unit": BOQ_ITEMS[item_idx][2],
-                        "unit_cost": money(rate),
+                        "unit_cost": money(rate * Decimal("0.982") * cost_risk_factor),
                         "movement_date": stamp(delivery_day, 12),
                         "entered_by": requester_id,
-                        "notes": "TEST DATA — verified receipt",
+                        "notes": "verified receipt",
                         "created_at": stamp(delivery_day, 12),
                     }
                 )
 
-            if midx >= 6:
+            for lidx in range(3):
+                # Store issues to individual units, then what the teams booked as used.
+                lot_index = (midx * 3 + lidx) % spec["units"]
+                lot_id = lot_uuid(spec["code"], lot_index)
+                issue_at = stamp(delivery_day + timedelta(days=1 + lidx), 8)
+                used_at = stamp(delivery_day + timedelta(days=2 + lidx * 2), 15)
+                if issue_at > NOW:
+                    continue
+                for line, (item_idx, qty, rate) in enumerate(item_payload, start=1):
+                    per_unit = Decimal(str(BOQ_ITEMS[item_idx][3]))
+                    issued = min(per_unit, qty * Decimal("0.25")).quantize(Decimal("0.001"))
+                    used = (issued * Decimal("0.9")).quantize(Decimal("0.001"))
+                    common = {
+                        "project_id": project_id,
+                        "item_id": sid("item", item_idx),
+                        "boq_item_id": sid("boq-item", spec["code"], lot_index, item_idx),
+                        "unit": BOQ_ITEMS[item_idx][2],
+                        "unit_cost": money(rate * Decimal("0.982") * cost_risk_factor),
+                        "entered_by": requester_id,
+                    }
+                    key = (spec["code"], midx, lidx, line)
+                    stock_rows.append({**common, "id": sid("stock-out", *key), "site_id": None, "lot_id": None,
+                        "movement_type": "TRANSFER_OUT", "reference_type": "lot_transfer", "reference_id": lot_id,
+                        "quantity_in": Decimal("0"), "quantity_out": issued, "movement_date": issue_at,
+                        "notes": f"Issued to Block {(lot_index // 25) + 1}", "created_at": issue_at})
+                    stock_rows.append({**common, "id": sid("stock-in", *key), "site_id": site_id, "lot_id": lot_id,
+                        "movement_type": "TRANSFER_IN", "reference_type": "lot_transfer", "reference_id": lot_id,
+                        "quantity_in": issued, "quantity_out": Decimal("0"), "movement_date": issue_at,
+                        "notes": "Received from project warehouse", "created_at": issue_at})
+                    if used_at > NOW:
+                        continue
+                    usage_id = sid("usage", *key)
+                    stock_rows.append({**common, "id": sid("stock-use", *key), "site_id": site_id, "lot_id": lot_id,
+                        "movement_type": "USAGE", "reference_type": "usage_log", "reference_id": usage_id,
+                        "quantity_in": Decimal("0"), "quantity_out": used, "movement_date": used_at,
+                        "notes": "Used on unit", "created_at": used_at})
+                    usage_rows.append({"id": usage_id, "project_id": project_id, "site_id": site_id, "lot_id": lot_id,
+                        "stage_id": sid("stage", STAGES[min(midx * len(STAGES) // REQUESTS_PER_PROJECT, len(STAGES) - 1)][0]),
+                        "item_id": common["item_id"], "boq_item_id": common["boq_item_id"], "quantity_used": used,
+                        "used_by_person_name": DRIVERS[(midx + lidx) % len(DRIVERS)],
+                        "used_by_team_name": ["Phakama Bricklayers", "Mthunzi Building Team", "Izandla Finishes Crew"][lidx],
+                        "recorded_by_user_id": requester_id, "usage_date": used_at,
+                        "comments": "Recorded at end of shift", "created_at": used_at})
+
+            if not invoiced:
                 continue
             invoice_id = sid("invoice", spec["code"], midx)
-            invoice_day = delivery_day + timedelta(days=3)
-            invoice_status = "PAID" if midx < 4 else ("PARTIALLY_PAID" if midx == 4 else "MATCHED")
+            # A few due invoices are deliberately part-paid or still unpaid.
+            invoice_status = "MATCHED"
+            if payment_day <= TODAY:
+                invoice_status = "PARTIALLY_PAID" if midx % 13 == 5 else "MATCHED" if midx % 17 == 9 else "PAID"
             invoice_rows.append(
                 {
                     "id": invoice_id,
-                    "invoice_number": f"INV-{spec['code'][-5:]}-{midx + 1:03d}",
+                    "invoice_number": f"INV-{spec['code'].split('-', 1)[1]}-{midx + 1:03d}",
                     "supplier_id": sid("supplier", SUPPLIERS[selected_supplier_idx][0]),
                     "project_id": project_id,
                     "site_id": site_id,
@@ -1138,7 +1259,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     "status": invoice_status,
                     "captured_by": finance_id,
                     "captured_at": stamp(invoice_day),
-                    "notes": "TEST DATA — synthetic tax invoice; no real supplier liability",
+                    "notes": "tax invoice",
                     "vat_rate_used": money(15),
                     "is_active": True,
                     "created_at": stamp(invoice_day),
@@ -1151,11 +1272,11 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     "invoice_id": invoice_id,
                     "purchase_order_id": po_id,
                     "delivery_id": delivery_id,
-                    "match_status": "MATCHED",
-                    "quantity_match": True,
+                    "match_status": "QUANTITY_MISMATCH" if discrepancy else "MATCHED",
+                    "quantity_match": not discrepancy,
                     "amount_match": True,
                     "supplier_match": True,
-                    "notes": "Four-way match passed on synthetic documents",
+                    "notes": "Delivered quantity is short of the order" if discrepancy else "Four-way match passed",
                     "checked_by": finance_id,
                     "checked_at": stamp(invoice_day + timedelta(days=1)),
                     "created_at": stamp(invoice_day + timedelta(days=1)),
@@ -1164,15 +1285,15 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
             reconciliation_rows.append(
                 {
                     "id": sid("proc-recon", spec["code"], midx),
-                    "reconciliation_number": f"REC-{spec['code'][-5:]}-{midx + 1:03d}",
-                    "status": "MATCHED",
+                    "reconciliation_number": f"REC-{spec['code'].split('-', 1)[1]}-{midx + 1:03d}",
+                    "status": "VARIANCE_DETECTED" if discrepancy else "APPROVED" if invoice_status == "PAID" else "PENDING" if midx % 4 == 0 else "MATCHED",
                     "purchase_order_id": po_id,
                     "invoice_id": invoice_id,
                     "delivery_id": delivery_id,
                     "quotation_id": quote_ids[winner],
                     "material_request_id": mr_id,
-                    "variance_data": {"quantity_variance": 0, "amount_variance": 0, "synthetic": True},
-                    "notes": "TEST DATA — reconciled",
+                    "variance_data": reconciliation_variances(quote_totals[winner], selected_total, item_payload, discrepancy),
+                    "notes": "Short delivery; credit requested from supplier" if discrepancy else "Order, delivery and invoice agree",
                     "reviewed_by": finance_id,
                     "reviewed_at": stamp(invoice_day + timedelta(days=1)),
                     "created_by": finance_id,
@@ -1182,7 +1303,6 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
             )
             if invoice_status in {"PAID", "PARTIALLY_PAID"}:
                 paid_amount = selected_total if invoice_status == "PAID" else money(selected_total * Decimal("0.55"))
-                payment_day = invoice_day + timedelta(days=24)
                 payment_rows.append(
                     {
                         "id": sid("payment", spec["code"], midx),
@@ -1193,11 +1313,11 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                         "amount": paid_amount,
                         "amount_paid": paid_amount,
                         "payment_date": payment_day,
-                        "reference": f"TEST-EFT-{pidx + 1}{midx + 1:04d}",
-                        "payment_reference": f"TEST-EFT-{pidx + 1}{midx + 1:04d}",
-                        "payment_method": "TEST EFT",
+                        "reference": f"EFT-{pidx + 1}{midx + 1:04d}",
+                        "payment_reference": f"EFT-{pidx + 1}{midx + 1:04d}",
+                        "payment_method": "EFT",
                         "status": "PAID",
-                        "notes": "TEST DATA — no real payment was made",
+                        "notes": "Paid on approved invoice",
                         "created_by": finance_id,
                         "approved_by": owner_id,
                         "captured_by": finance_id,
@@ -1206,6 +1326,24 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                         "updated_at": stamp(payment_day),
                     }
                 )
+            for line, (item_idx, qty, rate) in enumerate(item_payload, start=1):
+                price = money(rate * Decimal("0.982") * cost_risk_factor)
+                net_line = money(qty * price)
+                vat_line = money(net_line * Decimal("0.15"))
+                line_rows.append({"id": sid("invoice-item", spec["code"], midx, line), "invoice_id": invoice_id,
+                    "line_number": line, "description": BOQ_ITEMS[item_idx][1], "item_id": sid("item", item_idx),
+                    "quantity": qty, "unit": BOQ_ITEMS[item_idx][2], "unit_price_excl_vat": price,
+                    "vat_treatment": "STANDARD", "vat_rate": money(15), "vat_amount": vat_line,
+                    "line_total_excl_vat": net_line, "line_total_incl_vat": net_line + vat_line,
+                    "line_type": "MATERIAL", "project_id": project_id, "site_id": site_id, "source": "MANUAL",
+                    "created_by": finance_id, "created_at": stamp(invoice_day)})
+            po_link_rows.append({"id": sid("invoice-po", spec["code"], midx), "invoice_id": invoice_id,
+                "purchase_order_id": po_id, "status": "CONFIRMED", "basis": "manual", "created_by": finance_id,
+                "confirmed_by": finance_id, "confirmed_at": stamp(invoice_day, 14), "created_at": stamp(invoice_day)})
+            delivery_link_rows.append({"id": sid("invoice-delivery", spec["code"], midx), "project_id": project_id,
+                "invoice_id": invoice_id, "delivery_id": delivery_id, "status": "CONFIRMED", "method": "manual",
+                "created_by": finance_id, "decided_by": finance_id, "decided_at": stamp(invoice_day, 14),
+                "created_at": stamp(invoice_day)})
             audit_rows.append(
                 {
                     "id": sid("audit-procurement", spec["code"], midx),
@@ -1215,7 +1353,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     "entity_id": po_id,
                     "before_value": None,
                     "after_value": {"status": po_status, "seed_batch": SEED_BATCH},
-                    "notes": "TEST DATA — synthetic procurement audit event",
+                    "notes": "procurement audit event",
                     "ip_address": "192.0.2.10",
                     "created_at": stamp(po_day),
                 }
@@ -1236,7 +1374,11 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
         ("invoice_matching_results", matching_rows),
         ("payments", payment_rows),
         ("procurement_reconciliations", reconciliation_rows),
+        ("usage_logs", usage_rows),
         ("stock_ledger", stock_rows),
+        ("invoice_items", line_rows),
+        ("invoice_purchase_order_links", po_link_rows),
+        ("invoice_delivery_links", delivery_link_rows),
         ("audit_events", audit_rows),
     ]:
         counts[name] += insert_rows(db, name, rows)
@@ -1308,15 +1450,15 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                 "project_id": project_id,
                 "site_id": store_id,
                 "fuel_type_id": diesel_id,
-                "name": "Bundled Site Diesel Tank — TEST",
+                "name": "Bundled Site Diesel Tank",
                 "location_type": "FIXED_TANK",
                 "capacity_litres": money(10_000),
                 "low_stock_threshold_litres": money(1_200),
                 "is_active": True,
-                "notes": f"TEST DATA | Synthetic storage for {spec['code']}",
-                "cutover_confirmed_at": stamp(TODAY - timedelta(days=280)),
+                "notes": f"storage for {spec['code']}",
+                "cutover_confirmed_at": stamp(TODAY - timedelta(days=370)),
                 "cutover_confirmed_by": owner_id,
-                "created_at": stamp(TODAY - timedelta(days=300)),
+                "created_at": stamp(TODAY - timedelta(days=380)),
                 "updated_at": NOW,
             }
         )
@@ -1332,14 +1474,14 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                 {
                     "id": vehicle_id,
                     "registration": registration,
-                    "name": f"{make} {model} — {spec['province']} TEST",
+                    "name": f"{make} {model} — {spec['province']}",
                     "vehicle_type": vehicle_type,
                     "status": "MAINTENANCE" if pidx == 2 and vidx == 3 else "ACTIVE",
                     "assigned_project_id": project_id,
                     "assigned_site_id": site_id,
                     "last_service_date": TODAY - timedelta(days=35 + vidx * 12),
                     "next_service_date": TODAY + timedelta(days=55 - vidx * 8),
-                    "notes": "TEST DATA | Synthetic registration; not linked to a real vehicle",
+                    "notes": "Pool vehicle",
                     "created_by": owner_id,
                     "make": make,
                     "model": model,
@@ -1349,7 +1491,7 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                     "fuel_consumption_per_100km": money(per_100) if per_100 else None,
                     "current_odometer_km": current_odometer,
                     "service_interval_km": 10_000 if not uses_hours else None,
-                    "vin_number": f"TESTVIN{pidx + 1:02d}{vidx + 1:02d}000000000",
+                    "vin_number": f"DEMVIN{pidx + 1:02d}{vidx + 1:02d}000000000",
                     "uses_hours": uses_hours,
                     "current_hours_reading": current_hours,
                     "fuel_consumption_per_hour": money(per_hour) if per_hour else None,
@@ -1392,19 +1534,18 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                         "site_id": site_id,
                         "cost_date": cost_day,
                         "recorded_by": site_manager_id,
-                        "notes": "TEST DATA — synthetic fleet cost",
+                        "notes": "fleet cost",
                         "created_at": stamp(cost_day),
                     }
                 )
 
         calculated_balance = Decimal("0")
-        start_month = TODAY.replace(day=1) - timedelta(days=300)
-        start_month = start_month.replace(day=1)
         previous_odometer = defaultdict(lambda: Decimal("15000"))
         previous_hours = defaultdict(lambda: Decimal("900"))
-        for month_idx in range(10):
-            month_day = (start_month + timedelta(days=month_idx * 30)).replace(day=1)
-            if month_day > TODAY:
+        for month_idx in range(12):
+            month_number = TODAY.year * 12 + TODAY.month - 12 + month_idx
+            month_day = date(month_number // 12, month_number % 12 + 1, 1)
+            if month_day + timedelta(days=7) > TODAY:
                 break
             order_id = sid("fuel-order", spec["code"], month_idx)
             delivery_id = sid("fuel-delivery", spec["code"], month_idx)
@@ -1413,7 +1554,7 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
             order_rows.append(
                 {
                     "id": order_id,
-                    "order_number": f"FO-{spec['code'][-5:]}-{month_idx + 1:03d}",
+                    "order_number": f"FO-{spec['code'].split('-', 1)[1]}-{month_idx + 1:03d}",
                     "project_id": project_id,
                     "site_id": store_id,
                     "fuel_type_id": diesel_id,
@@ -1424,18 +1565,18 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                     "requested_litres": delivery_litres,
                     "expected_delivery_date": month_day + timedelta(days=6),
                     "delivery_location": spec["location"],
-                    "purpose": "Plant, fleet and generator operations — TEST DATA",
+                    "purpose": "Plant, fleet and generator operations",
                     "status": "CLOSED",
                     "approved_by": procurement_id,
                     "approved_at": stamp(month_day + timedelta(days=3)),
-                    "supplier_reference": f"TEST-FUEL-{pidx + 1}-{month_idx + 1}",
-                    "purchase_order_reference": f"TEST-FPO-{pidx + 1}-{month_idx + 1:03d}",
+                    "supplier_reference": f"MF-{pidx + 1}-{month_idx + 1}",
+                    "purchase_order_reference": f"FPO-{pidx + 1}-{month_idx + 1:03d}",
                     "submitted_at": stamp(month_day + timedelta(days=2)),
                     "ordered_at": stamp(month_day + timedelta(days=4)),
                     "closed_at": stamp(month_day + timedelta(days=7)),
                     "intended_use": "SITE_OPERATIONS",
                     "destination_type": "STORAGE",
-                    "notes": "TEST DATA — synthetic bulk diesel order",
+                    "notes": "bulk diesel order",
                     "feasibility_status": "FEASIBLE",
                     "created_at": stamp(month_day + timedelta(days=2)),
                     "updated_at": stamp(month_day + timedelta(days=7)),
@@ -1455,7 +1596,7 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                         "from_status": from_status,
                         "to_status": to_status,
                         "actor_id": actor,
-                        "reason": "Synthetic approval workflow completed",
+                        "reason": "approval workflow completed",
                         "created_at": stamp(month_day + timedelta(days=day_offset)),
                     }
                 )
@@ -1469,23 +1610,23 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                     "fuel_type": "DIESEL",
                     "litres_delivered": delivery_litres,
                     "cost_per_litre": litre_rate,
-                    "supplier_name": "Masakhane Fuel Test Logistics",
-                    "invoice_number": f"FUEL-INV-TEST-{pidx + 1}-{month_idx + 1:03d}",
-                    "notes": "TEST DATA — meter readings checked",
+                    "supplier_name": "Masakhane Fuel Logistics",
+                    "invoice_number": f"FUEL-INV-{pidx + 1}-{month_idx + 1:03d}",
+                    "notes": "meter readings checked",
                     "recorded_by": site_manager_id,
                     "order_id": order_id,
                     "supplier_id": fuel_supplier_id,
                     "fuel_type_id": diesel_id,
                     "storage_location_id": storage_id,
                     "delivered_at": delivered_at,
-                    "delivery_note_number": f"FDN-TEST-{pidx + 1}-{month_idx + 1:03d}",
+                    "delivery_note_number": f"FDN-{pidx + 1}-{month_idx + 1:03d}",
                     "opening_reading": money(month_idx * 10_000),
                     "closing_reading": money(month_idx * 10_000 + delivery_litres),
                     "calculated_received_litres": delivery_litres,
                     "confirmed_litres": delivery_litres,
                     "variance_litres": money(0),
-                    "tanker_registration": f"TEST TK {pidx + 1:02d}-{month_idx + 10:02d}",
-                    "driver_details": f"Synthetic Fuel Driver {month_idx + 1}",
+                    "tanker_registration": f"TK {pidx + 1:02d}-{month_idx + 10:02d}",
+                    "driver_details": DRIVERS[(pidx + month_idx) % len(DRIVERS)],
                     "received_by": site_manager_id,
                     "verification_status": "VERIFIED",
                     "verified_by": site_manager_id,
@@ -1501,7 +1642,7 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
             calculated_balance += delivery_litres
 
             month_issue_total = Decimal("0")
-            for issue_idx in range(12):
+            for issue_idx in range(14):
                 vehicle_idx = (issue_idx + month_idx + pidx) % len(vehicle_ids)
                 vehicle_id = vehicle_ids[vehicle_idx]
                 make, model, vehicle_type, _, per_100, uses_hours, per_hour = VEHICLE_TYPES[vehicle_idx]
@@ -1524,13 +1665,13 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                 if anomaly:
                     reason = (
                         "Consumption above configured tolerance; investigate repeated refuelling and reading evidence"
-                        if spec["code"] == "TEST-EC-LUS-02"
-                        else "Consumption above expected synthetic operating range"
+                        if spec["code"] == "EC-LUS-02"
+                        else "Consumption above expected operating range"
                     )
                 issue_rows.append(
                     {
                         "id": issue_id,
-                        "issue_number": f"FI-{spec['code'][-5:]}-{month_idx + 1:02d}{issue_idx + 1:02d}",
+                        "issue_number": f"FI-{spec['code'].split('-', 1)[1]}-{month_idx + 1:02d}{issue_idx + 1:02d}",
                         "project_id": project_id,
                         "site_id": site_id,
                         "storage_location_id": storage_id,
@@ -1543,9 +1684,9 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                         "odometer_reading": previous_odometer[vehicle_id] if not uses_hours else None,
                         "hour_meter_reading": previous_hours[vehicle_id] if uses_hours else None,
                         "issued_by": site_manager_id,
-                        "received_by": f"Synthetic Operator {vehicle_idx + 1}",
+                        "received_by": DRIVERS[(pidx * 3 + vehicle_idx) % len(DRIVERS)],
                         "purpose": "Construction operations",
-                        "notes": "TEST DATA — synthetic fuel issue",
+                        "notes": "fuel issue",
                         "distance_since_previous_km": distance,
                         "litres_per_100km": l_per_100,
                         "operating_hours_since_previous": operating_hours,
@@ -1577,7 +1718,7 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                         "odometer_reading": previous_odometer[vehicle_id] if not uses_hours else None,
                         "log_date": issue_day,
                         "recorded_by": site_manager_id,
-                        "notes": "Migrated reference only — canonical cost held in FuelIssue" + (" ⚠ ANOMALY" if anomaly else ""),
+                        "notes": "Migrated reference only — canonical cost held in FuelIssue",
                         "vehicle_id": vehicle_id,
                         "equipment_ref": destination_reference,
                         "fuelled_by": STAFF[13 + pidx][0],
@@ -1600,25 +1741,25 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
             reconciliation_rows.append(
                 {
                     "id": sid("fuel-reconciliation", spec["code"], month_idx),
-                    "reconciliation_number": f"FR-{spec['code'][-5:]}-{month_idx + 1:03d}",
+                    "reconciliation_number": f"FR-{spec['code'].split('-', 1)[1]}-{month_idx + 1:03d}",
                     "project_id": project_id,
                     "site_id": store_id,
                     "storage_location_id": storage_id,
                     "fuel_type_id": diesel_id,
-                    "reconciliation_date": stamp(month_day + timedelta(days=27), 16),
+                    "reconciliation_date": stamp(min(month_day + timedelta(days=27), TODAY), 7),
                     "calculated_balance_litres": money(calculated_balance),
                     "physical_balance_litres": money(physical),
                     "variance_litres": money(variance),
                     "variance_pct": money(abs(variance) / calculated_balance * 100) if calculated_balance else money(0),
-                    "explanation": "Minor gauge and temperature variance — TEST DATA",
+                    "explanation": "Minor gauge and temperature variance",
                     "status": "APPROVED" if abs(variance) <= 20 else "PENDING_APPROVAL",
                     "requires_approval": abs(variance) > 20,
                     "reconciled_by": site_manager_id,
                     "approved_by": admin_id if abs(variance) > 20 else site_manager_id,
-                    "approved_at": stamp(month_day + timedelta(days=28), 9),
-                    "approval_notes": "Synthetic variance reviewed",
-                    "created_at": stamp(month_day + timedelta(days=27), 16),
-                    "updated_at": stamp(month_day + timedelta(days=28), 9),
+                    "approved_at": stamp(min(month_day + timedelta(days=28), TODAY), 8),
+                    "approval_notes": "variance reviewed",
+                    "created_at": stamp(min(month_day + timedelta(days=27), TODAY), 7),
+                    "updated_at": stamp(min(month_day + timedelta(days=28), TODAY), 8),
                 }
             )
         adjustment = Decimal("-18") if pidx in {2, 3} else Decimal("9")
@@ -1631,7 +1772,7 @@ def seed_fleet_and_fuel(db: Session, ctx: dict[str, Any], counts: Counter) -> No
                 "fuel_type_id": diesel_id,
                 "adjustment_type": "LOSS" if adjustment < 0 else "CORRECTION",
                 "litres_delta": adjustment,
-                "reason": "Approved synthetic reconciliation correction",
+                "reason": "Approved reconciliation correction",
                 "authorised_by": admin_id,
                 "created_at": NOW - timedelta(days=18 + pidx),
             }
@@ -1670,7 +1811,6 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
     claim_line_rows: list[dict[str, Any]] = []
     muni_invoice_rows: list[dict[str, Any]] = []
     muni_item_rows: list[dict[str, Any]] = []
-    attachment_rows: list[dict[str, Any]] = []
     alert_rows: list[dict[str, Any]] = []
     audit_rows: list[dict[str, Any]] = []
 
@@ -1706,11 +1846,11 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
             programme_rows.append(
                 {
                     "id": activity_id,
-                    "activity_number": f"PRG-{spec['code'][-5:]}-{sidx + 1:02d}",
+                    "activity_number": f"PRG-{spec['code'].split('-', 1)[1]}-{sidx + 1:02d}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "title": stage_name,
-                    "description": f"TEST DATA — portfolio programme activity for {stage_name}",
+                    "description": f"portfolio programme activity for {stage_name}",
                     "activity_type": "CONSTRUCTION",
                     "planned_start_date": planned_start,
                     "planned_finish_date": planned_finish,
@@ -1726,7 +1866,7 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
                     "is_critical_path": sidx in {2, 3, 4, 5, 11, 12},
                     "is_milestone": sidx in {3, 5, 8, 12},
                     "responsible_team": f"{STAFF[6 + pidx][0]} / {STAFF[13 + pidx][0]}",
-                    "notes": "Synthetic baseline and actual dates",
+                    "notes": "baseline and actual dates",
                     "created_by": pm_id,
                     "created_at": stamp(start - timedelta(days=10)),
                     "updated_at": NOW,
@@ -1744,13 +1884,13 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
             weekly_rows.append(
                 {
                     "id": plan_id,
-                    "plan_number": f"WP-{spec['code'][-5:]}-{week_start.strftime('%y%W')}",
+                    "plan_number": f"WP-{spec['code'].split('-', 1)[1]}-{week_start.strftime('%y%W')}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "week_start_date": week_start,
                     "week_end_date": week_end,
                     "status": status,
-                    "notes": "TEST DATA — weekly production plan and constraints review",
+                    "notes": "weekly production plan and constraints review",
                     "submitted_by": site_manager_id,
                     "approved_by": pm_id if status == "APPROVED" else None,
                     "submitted_at": stamp(week_start - timedelta(days=2), 15),
@@ -1778,71 +1918,73 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
                 )
 
         # Labour and subcontractor records contribute to project cost summaries.
-        for jidx in range(10):
-            work_day = max(start + timedelta(days=45), TODAY - timedelta(days=245 - jidx * 22))
-            amount = money((85_000 + jidx * 7_500) * (1.22 if spec["code"] == "TEST-MP-EMA-11" else 1))
+        for jidx in range(16):
+            work_day = TODAY - timedelta(days=2 + int((spec["start_days"] - 47) * (15 - jidx) / 15))
+            stage_pos = min(jidx * max(1, int(spec["progress"] / 100 * len(STAGES))) // 15, len(STAGES) - 1)
+            workflow = ["PAID"] * 11 + ["OWNER_APPROVED", "OFFICE_APPROVED", "OFFICE_APPROVED", "SITE_APPROVED", "SUBMITTED"]
+            amount = money((85_000 + jidx * 7_500) * (1.22 if spec["code"] == "MP-EMA-11" else 1))
             job_rows.append(
                 {
                     "id": sid("job-card", spec["code"], jidx),
-                    "job_card_number": f"JC-{spec['code'][-5:]}-{jidx + 1:03d}",
+                    "job_card_number": f"JC-{spec['code'].split('-', 1)[1]}-{jidx + 1:03d}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "lot_id": sid("lot", spec["code"], f"{(jidx // 25) + 1:02d}-{(jidx % 25) + 1:03d}"),
-                    "stage_id": sid("stage", STAGES[min(jidx, len(STAGES) - 1)][0]),
-                    "work_description": f"Labour team for {STAGES[min(jidx, len(STAGES) - 1)][1]}",
+                    "stage_id": sid("stage", STAGES[stage_pos][0]),
+                    "work_description": f"Labour team for {STAGES[stage_pos][1]}",
                     "work_type": "SUBCONTRACTOR",
                     "worker_name": None,
-                    "team_name": f"Synthetic Building Team {jidx % 4 + 1}",
+                    "team_name": ["Mthunzi Building Team", "Phakama Bricklayers", "Izandla Finishes Crew", "Sakhisizwe Roofing Crew"][jidx % 4],
                     "quantity": money(1),
                     "unit": "item",
                     "rate": amount,
                     "total_amount": amount,
                     "owner_approval_required": amount > 100_000,
-                    "status": "PAID" if jidx < 7 else ("OFFICE_APPROVED" if jidx < 9 else "SUBMITTED"),
+                    "status": workflow[jidx],
                     "is_active": True,
                     "submitted_by": site_manager_id,
                     "submitted_at": stamp(work_day),
-                    "site_approved_by": site_manager_id if jidx < 9 else None,
-                    "site_approved_at": stamp(work_day + timedelta(days=1)) if jidx < 9 else None,
-                    "office_approved_by": admin_id if jidx < 9 else None,
-                    "office_approved_at": stamp(work_day + timedelta(days=2)) if jidx < 9 else None,
-                    "owner_approved_by": owner_id if amount > 100_000 and jidx < 7 else None,
-                    "owner_approved_at": stamp(work_day + timedelta(days=3)) if amount > 100_000 and jidx < 7 else None,
-                    "payment_approved_by": finance_id if jidx < 7 else None,
-                    "payment_approved_at": stamp(work_day + timedelta(days=5)) if jidx < 7 else None,
+                    "site_approved_by": site_manager_id if jidx < 15 else None,
+                    "site_approved_at": stamp(work_day + timedelta(days=1)) if jidx < 15 else None,
+                    "office_approved_by": admin_id if jidx < 14 else None,
+                    "office_approved_at": stamp(work_day + timedelta(days=2)) if jidx < 14 else None,
+                    "owner_approved_by": owner_id if amount > 100_000 and jidx < 12 else None,
+                    "owner_approved_at": stamp(work_day + timedelta(days=3)) if amount > 100_000 and jidx < 12 else None,
+                    "payment_approved_by": finance_id if jidx < 11 else None,
+                    "payment_approved_at": stamp(work_day + timedelta(days=5)) if jidx < 11 else None,
                     "work_date": work_day,
-                    "notes": "TEST DATA — synthetic labour record",
+                    "notes": "labour record",
                     "created_by": site_clerk_id,
                     "created_at": stamp(work_day),
                     "updated_at": stamp(work_day + timedelta(days=5)),
                 }
             )
-            work_amount = money((310_000 + jidx * 22_000) * (1.55 if spec["code"] == "TEST-MP-EMA-11" else 1))
+            work_amount = money((310_000 + jidx * 22_000) * (1.55 if spec["code"] == "MP-EMA-11" else 1))
             work_done_rows.append(
                 {
                     "id": sid("work-done", spec["code"], jidx),
-                    "work_done_number": f"WD-{spec['code'][-5:]}-{jidx + 1:03d}",
+                    "work_done_number": f"WD-{spec['code'].split('-', 1)[1]}-{jidx + 1:03d}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "lot_id": None,
                     "supplier_id": civil_supplier_id if jidx % 3 == 0 else subcontractor_id,
                     "job_card_id": sid("job-card", spec["code"], jidx),
-                    "work_description": f"Measured {STAGES[min(jidx, len(STAGES) - 1)][1].lower()} work package",
+                    "work_description": f"Measured {STAGES[stage_pos][1].lower()} work package",
                     "quantity": money(1),
                     "unit": "item",
                     "rate": work_amount,
                     "amount": work_amount,
                     "month": work_day.replace(day=1),
-                    "comments": "TEST DATA — measured against synthetic site records",
-                    "status": "PAID" if jidx < 7 else ("OFFICE_APPROVED" if jidx < 9 else "SUBMITTED"),
+                    "comments": "measured against site records",
+                    "status": workflow[jidx].replace("OWNER_APPROVED", "OFFICE_APPROVED"),
                     "submitted_by": site_manager_id,
                     "submitted_at": stamp(work_day),
-                    "site_approved_by": site_manager_id if jidx < 9 else None,
-                    "site_approved_at": stamp(work_day + timedelta(days=1)) if jidx < 9 else None,
-                    "office_approved_by": qs_id if jidx < 9 else None,
-                    "office_approved_at": stamp(work_day + timedelta(days=3)) if jidx < 9 else None,
-                    "paid_by": finance_id if jidx < 7 else None,
-                    "paid_at": stamp(work_day + timedelta(days=28)) if jidx < 7 else None,
+                    "site_approved_by": site_manager_id if jidx < 15 else None,
+                    "site_approved_at": stamp(work_day + timedelta(days=1)) if jidx < 15 else None,
+                    "office_approved_by": qs_id if jidx < 14 else None,
+                    "office_approved_at": stamp(work_day + timedelta(days=3)) if jidx < 14 else None,
+                    "paid_by": finance_id if jidx < 11 else None,
+                    "paid_at": stamp(work_day + timedelta(days=28)) if jidx < 11 else None,
                     "created_by": site_clerk_id,
                     "created_at": stamp(work_day),
                     "updated_at": stamp(work_day + timedelta(days=3)),
@@ -1858,17 +2000,17 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
             claim_rows.append(
                 {
                     "id": claim_id,
-                    "claim_number": f"PC-{spec['code'][-5:]}-{cidx + 1:02d}",
+                    "claim_number": f"PC-{spec['code'].split('-', 1)[1]}-{cidx + 1:02d}",
                     "project_id": project_id,
                     "site_id": site_id,
                     "claim_title": f"Monthly Physical Progress Claim {cidx + 1}",
-                    "municipality_name": spec["municipality"] + " — SYNTHETIC",
-                    "cert_number": f"CERT-TEST-{pidx + 1}-{cidx + 1:02d}",
+                    "municipality_name": spec["municipality"] + "",
+                    "cert_number": f"CERT-{pidx + 1}-{cidx + 1:02d}",
                     "period_start": period_start,
                     "period_end": period_end,
                     "reporting_cutoff_date": period_end,
                     "status": claim_status,
-                    "notes": "TEST DATA — physical evidence only; commercial pricing reviewed separately",
+                    "notes": "physical evidence only; commercial pricing reviewed separately",
                     "generation_summary": {"synthetic": True, "included_lines": 8, "seed_batch": SEED_BATCH},
                     "snapshot_json": {"portfolio_progress": spec["progress"], "health": spec["health"]},
                     "generated_at": stamp(period_end + timedelta(days=1)),
@@ -1899,7 +2041,7 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
                         "progress_pct": min(100, spec["progress"] + line % 6),
                         "is_included": True,
                         "is_system_generated": True,
-                        "reviewer_notes": "Synthetic evidence reviewed",
+                        "reviewer_notes": "evidence reviewed",
                         "sort_order": line + 1,
                     }
                 )
@@ -1910,23 +2052,23 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
             muni_invoice_rows.append(
                 {
                     "id": invoice_id,
-                    "invoice_number": f"MINV-{spec['code'][-5:]}-{cidx + 1:02d}",
-                    "cert_number": f"CERT-TEST-{pidx + 1}-{cidx + 1:02d}",
+                    "invoice_number": f"MINV-{spec['code'].split('-', 1)[1]}-{cidx + 1:02d}",
+                    "cert_number": f"CERT-{pidx + 1}-{cidx + 1:02d}",
                     "project_id": project_id,
                     "invoice_date": period_end + timedelta(days=6),
                     "due_date": period_end + timedelta(days=36),
-                    "client_name": spec["municipality"] + " — SYNTHETIC",
-                    "client_vat_no": "TEST-VAT-NOT-REAL",
-                    "client_address": f"Synthetic Civic Centre, {spec['province']}",
+                    "client_name": spec["municipality"] + "",
+                    "client_vat_no": "4000000000",
+                    "client_address": f"Civic Centre, {spec['province']}",
                     "company_email": "accounts@ubuntu-housing.invalid",
                     "project_description": spec["name"],
-                    "contract_reference": f"TEST-CONTRACT-{spec['code']}",
+                    "contract_reference": f"CONTRACT-{spec['code']}",
                     "subtotal": progress_value,
                     "previously_paid": money(progress_value * cidx),
                     "vat_rate": money(15),
                     "vat_amount": vat,
                     "total_due": progress_value + vat,
-                    "notes": "TEST DATA — not a real municipal invoice or tender award",
+                    "notes": "Certified progress invoice",
                     "bank_name": None,
                     "account_number": None,
                     "branch_name": None,
@@ -1943,41 +2085,13 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
                     "invoice_id": invoice_id,
                     "sort_order": 1,
                     "line_number": "1",
-                    "description": f"Certified synthetic housing works for period ending {period_end.isoformat()}",
+                    "description": f"Certified housing works for period ending {period_end.isoformat()}",
                     "quantity": money(1),
                     "unit_price": progress_value,
                     "total": progress_value,
                     "disc_pct": money(0),
-                    "comments": "TEST DATA",
+                    "comments": None,
                     "created_at": stamp(period_end + timedelta(days=6)),
-                }
-            )
-
-        doc_specs = [
-            ("PROJECT", project_id, "PDF", "Synthetic monthly progress report"),
-            ("BOQ_HEADER", sid("boq-header", spec["code"]), "PDF", "Synthetic approved BOQ extract"),
-            ("PROJECT", project_id, "CERTIFICATE", "Synthetic health and safety file index"),
-            ("PROJECT", project_id, "PHOTO", "Synthetic site progress photo placeholder"),
-        ]
-        for didx, (entity_type, entity_id, attachment_type, caption) in enumerate(doc_specs):
-            suffix = "jpg" if attachment_type == "PHOTO" else "pdf"
-            stored = f"test-data/{spec['code'].lower()}/{didx + 1:02d}-{caption.lower().replace(' ', '-')}.{suffix}"
-            attachment_rows.append(
-                {
-                    "id": sid("attachment", spec["code"], didx),
-                    "entity_type": entity_type,
-                    "entity_id": entity_id,
-                    "attachment_type": attachment_type,
-                    "file_name": f"TEST_{spec['code']}_{didx + 1:02d}.{suffix}",
-                    "stored_path": stored,
-                    "file_url": stored,
-                    "file_size_bytes": 0,
-                    "mime_type": "image/jpeg" if suffix == "jpg" else "application/pdf",
-                    "uploaded_by": site_clerk_id,
-                    "uploaded_at": NOW - timedelta(days=40 - didx),
-                    "is_active": True,
-                    "caption": caption + " — TEST PLACEHOLDER",
-                    "uploaded_role": "SITE_STAFF",
                 }
             )
 
@@ -1986,23 +2100,23 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
             ("LOW_STOCK", "MEDIUM", "Low cement stock forecast", "Reorder point will be reached within 8 working days."),
             ("REQUEST_PENDING_TOO_LONG", "HIGH", "Approval ageing requires attention", "A material request is approaching its required-on-site date."),
         ]
-        if spec["code"] == "TEST-EC-LUS-02":
+        if spec["code"] == "EC-LUS-02":
             scenario_alerts.extend(
                 [
                     ("FUEL_USAGE_HIGH", "CRITICAL", "Excavator diesel consumption above tolerance", "EXCAVATOR-03 is 24% above the configured litres/hour benchmark."),
                     ("FUEL_USAGE_HIGH", "HIGH", "Repeated water tanker refuelling", "Refuelling interval and odometer evidence should be reviewed."),
                 ]
             )
-        if spec["code"] == "TEST-GP-TEM-34":
+        if spec["code"] == "GP-TEM-34":
             scenario_alerts.append(("REQUEST_PENDING_TOO_LONG", "CRITICAL", "Roofing package approval overdue", "Roof timber and window approvals are now on the critical path."))
-        if spec["code"] == "TEST-MP-EMA-11":
+        if spec["code"] == "MP-EMA-11":
             scenario_alerts.extend(
                 [
                     ("PROJECT_OVER_BUDGET", "CRITICAL", "Forecast final cost exceeds approved budget", "Reinforcement, roads and stormwater packages require commercial intervention."),
                     ("BOQ_VARIANCE_OVERUSE", "HIGH", "Reinforcement quantity variance", "Revised civil details are consuming contingency faster than planned."),
                 ]
             )
-        if spec["code"] == "TEST-LP-POL-08":
+        if spec["code"] == "LP-POL-08":
             scenario_alerts.append(("STAGE_DELAYED", "MEDIUM", "Close-out documentation incomplete", "Electrical COCs and final snag sheets remain outstanding on 7 units."))
 
         for aidx, (alert_type, severity, title, message) in enumerate(scenario_alerts):
@@ -2016,7 +2130,7 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
                     "reference_id": project_id,
                     "alert_type": alert_type,
                     "severity": severity,
-                    "title": title + " — TEST DATA",
+                    "title": title + "",
                     "message": message,
                     "status": "OPEN" if aidx < 2 or severity == "CRITICAL" else "RESOLVED",
                     "target_role": "OWNER",
@@ -2036,7 +2150,7 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
                 "entity_id": project_id,
                 "before_value": {"progress": max(0, spec["progress"] - 7)},
                 "after_value": {"progress": spec["progress"], "health": spec["health"], "synthetic": True},
-                "notes": "TEST DATA — monthly progress update",
+                "notes": "monthly progress update",
                 "ip_address": "198.51.100.20",
                 "created_at": NOW - timedelta(days=7 + pidx),
             }
@@ -2052,7 +2166,6 @@ def seed_operations_finance_and_documents(db: Session, ctx: dict[str, Any], coun
         ("progress_claim_lines", claim_line_rows),
         ("municipality_invoices", muni_invoice_rows),
         ("municipality_invoice_items", muni_item_rows),
-        ("attachments", attachment_rows),
         ("system_alerts", alert_rows),
         ("audit_events", audit_rows),
     ]:
@@ -2188,6 +2301,7 @@ def seed(database_url: str) -> dict[str, Any]:
             seed_procurement(db, ctx, counts)
             seed_fleet_and_fuel(db, ctx, counts)
             seed_operations_finance_and_documents(db, ctx, counts)
+            seed_showcase(db, ctx, counts, sys.modules[__name__])
             summary = validate_seed(db)
             harden_test_database(db)
     engine.dispose()
