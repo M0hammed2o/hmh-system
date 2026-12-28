@@ -798,6 +798,7 @@ def seed_boq(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
 
 
 REQUESTS_PER_PROJECT = 40
+WHOLE_UNITS = {"item", "number"}
 # Items ordered together, and which suppliers quote for them.
 ORDER_BUNDLES = [
     ((1, 2), (0, 16, 11)), ((3, 4), (1, 0, 7)), ((5, 6), (3, 7, 1)), ((7, 8), (2, 7, 0)),
@@ -943,8 +944,8 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                 _, description, unit, per_unit_qty, rate = BOQ_ITEMS[item_idx]
                 share = Decimal(str(0.045 + (midx % 4) * 0.012))
                 qty = Decimal(str(per_unit_qty * spec["units"])) * share
-                qty = max(qty, Decimal("1" if unit in {"item", "number"} else "5"))
-                qty = qty.quantize(Decimal("0.001"))
+                qty = max(qty, Decimal("1" if unit in WHOLE_UNITS else "5"))
+                qty = qty.quantize(Decimal("1") if unit in WHOLE_UNITS else Decimal("0.001"))
                 approved_qty = qty if approved else None
                 mr_item_id = sid("mr-item", spec["code"], midx, line)
                 mr_item_rows.append(
@@ -961,7 +962,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                         "approved_quantity": approved_qty,
                         "over_boq_quantity": qty * Decimal("0.12") if over_boq else Decimal("0"),
                         "unit": unit,
-                        "remarks": "quantity",
+                        "remarks": None,
                         "preferred_supplier_id": sid("supplier", SUPPLIERS[supplier_idx][0]),
                         "extra_reason_type": "BREAKAGE" if over_boq and line == 1 else None,
                         "extra_reason_notes": "Additional reinforcement due to revised civil detail" if over_boq and line == 1 else None,
@@ -1031,7 +1032,7 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
             invoice_day = delivery_day + timedelta(days=2 + midx % 3)
             invoiced = invoice_day <= TODAY
             payment_day = invoice_day + timedelta(days=21 + midx % 6)
-            discrepancy = delivered and midx % 11 == 6
+            discrepancy = delivered and midx % 11 == 6 and BOQ_ITEMS[bundle[0]][2] not in WHOLE_UNITS
             selected_supplier_idx = quoting[winner]
             selected_total = quote_totals[winner]
             po_status = "PARTIALLY_RECEIVED" if discrepancy else "RECEIVED" if delivered else ("ORDERED" if midx % 2 else "SENT")
@@ -1204,6 +1205,8 @@ def seed_procurement(db: Session, ctx: dict[str, Any], counts: Counter) -> None:
                     per_unit = Decimal(str(BOQ_ITEMS[item_idx][3]))
                     issued = min(per_unit, qty * Decimal("0.25")).quantize(Decimal("0.001"))
                     used = (issued * Decimal("0.9")).quantize(Decimal("0.001"))
+                    if BOQ_ITEMS[item_idx][2] in WHOLE_UNITS:
+                        issued = used = Decimal(max(1, int(issued)))
                     common = {
                         "project_id": project_id,
                         "item_id": sid("item", item_idx),

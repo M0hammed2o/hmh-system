@@ -91,7 +91,7 @@ def seed_documents(db: Session, counts: Counter, b: ModuleType) -> list[dict[str
     """)).mappings().all()
     items: dict[Any, list[Any]] = {}
     for row in db.execute(text("""
-        select poi.purchase_order_id, poi.description, poi.quantity, poi.unit, poi.unit_price, poi.line_total, di.quantity_received
+        select poi.purchase_order_id, poi.description, poi.quantity_ordered quantity, poi.unit, poi.rate unit_price, poi.line_total, di.quantity_received
         from purchase_order_items poi left join delivery_items di on di.purchase_order_item_id = poi.id
     """)).mappings():
         items.setdefault(row["purchase_order_id"], []).append(row)
