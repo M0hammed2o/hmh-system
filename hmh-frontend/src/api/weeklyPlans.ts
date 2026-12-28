@@ -50,28 +50,28 @@ export interface WeeklyPlanCreate {
 }
 
 export const listWeeklyPlans = (projectId: string, params?: { site_id?: string; status?: string }) =>
-  client.get(`/api/v1/projects/${projectId}/weekly-plans`, { params }).then((r) => r.data.data as WeeklyPlan[]);
+  client.get(`/projects/${projectId}/weekly-plans`, { params }).then((r) => r.data.data as WeeklyPlan[]);
 
 export const getWeeklyPlan = (planId: string) =>
-  client.get(`/api/v1/weekly-plans/${planId}`).then((r) => r.data.data as WeeklyPlan);
+  client.get(`/weekly-plans/${planId}`).then((r) => r.data.data as WeeklyPlan);
 
 export const createWeeklyPlan = (projectId: string, body: WeeklyPlanCreate) =>
-  client.post(`/api/v1/projects/${projectId}/weekly-plans`, body).then((r) => r.data.data as WeeklyPlan);
+  client.post(`/projects/${projectId}/weekly-plans`, body).then((r) => r.data.data as WeeklyPlan);
 
 export const submitWeeklyPlan = (planId: string) =>
-  client.post(`/api/v1/weekly-plans/${planId}/submit`).then((r) => r.data.data as WeeklyPlan);
+  client.post(`/weekly-plans/${planId}/submit`).then((r) => r.data.data as WeeklyPlan);
 
 export const approveWeeklyPlan = (planId: string) =>
-  client.post(`/api/v1/weekly-plans/${planId}/approve`).then((r) => r.data.data as WeeklyPlan);
+  client.post(`/weekly-plans/${planId}/approve`).then((r) => r.data.data as WeeklyPlan);
 
 export const rejectWeeklyPlan = (planId: string, reason?: string) =>
-  client.post(`/api/v1/weekly-plans/${planId}/reject`, null, { params: reason ? { reason } : undefined }).then((r) => r.data.data as WeeklyPlan);
+  client.post(`/weekly-plans/${planId}/reject`, null, { params: reason ? { reason } : undefined }).then((r) => r.data.data as WeeklyPlan);
 
 export const markItemDone = (planId: string, itemId: string, actual_progress_pct: number, completion_notes?: string) =>
-  client.post(`/api/v1/weekly-plans/${planId}/items/${itemId}/done`, { actual_progress_pct, completion_notes }).then((r) => r.data);
+  client.post(`/weekly-plans/${planId}/items/${itemId}/done`, { actual_progress_pct, completion_notes }).then((r) => r.data);
 
 export const addPlanItem = (planId: string, item: { description: string; planned_progress_pct?: number; programme_activity_id?: string | null }) =>
-  client.post(`/api/v1/weekly-plans/${planId}/items`, item).then((r) => r.data);
+  client.post(`/weekly-plans/${planId}/items`, item).then((r) => r.data);
 
 export const deletePlanItem = (planId: string, itemId: string) =>
-  client.delete(`/api/v1/weekly-plans/${planId}/items/${itemId}`).then((r) => r.data);
+  client.delete(`/weekly-plans/${planId}/items/${itemId}`).then((r) => r.data);

@@ -103,27 +103,27 @@ export interface ClaimLineUpdate {
 
 // List all progress claims for a project
 export const listProgressClaims = (projectId: string, params?: { site_id?: string; status?: string }) =>
-  client.get(`/api/v1/projects/${projectId}/progress-claims`, { params }).then((r) => r.data.data as ProgressClaimListItem[]);
+  client.get(`/projects/${projectId}/progress-claims`, { params }).then((r) => r.data.data as ProgressClaimListItem[]);
 
 // Get single claim with lines and evidence
 export const getProgressClaim = (claimId: string) =>
-  client.get(`/api/v1/progress-claims/${claimId}`).then((r) => r.data.data as ProgressClaim);
+  client.get(`/progress-claims/${claimId}`).then((r) => r.data.data as ProgressClaim);
 
 // Create a new claim
 export const createProgressClaim = (projectId: string, body: ProgressClaimCreate) =>
-  client.post(`/api/v1/projects/${projectId}/progress-claims`, body).then((r) => r.data.data as ProgressClaim);
+  client.post(`/projects/${projectId}/progress-claims`, body).then((r) => r.data.data as ProgressClaim);
 
 // Update claim metadata
 export const updateProgressClaim = (claimId: string, body: Partial<ProgressClaimCreate>) =>
-  client.patch(`/api/v1/progress-claims/${claimId}`, body).then((r) => r.data.data as ProgressClaim);
+  client.patch(`/progress-claims/${claimId}`, body).then((r) => r.data.data as ProgressClaim);
 
 // Delete claim
 export const deleteProgressClaim = (claimId: string) =>
-  client.delete(`/api/v1/progress-claims/${claimId}`).then((r) => r.data);
+  client.delete(`/progress-claims/${claimId}`).then((r) => r.data);
 
 // Auto-generate lines from canonical sources
 export const generateClaimLines = (claimId: string, body: GenerateClaimRequest = {}) =>
-  client.post(`/api/v1/progress-claims/${claimId}/generate`, {
+  client.post(`/progress-claims/${claimId}/generate`, {
     include_work_done: true,
     include_job_cards: true,
     include_milestones: true,
@@ -133,16 +133,16 @@ export const generateClaimLines = (claimId: string, body: GenerateClaimRequest =
 
 // Transition claim status
 export const transitionClaimStatus = (claimId: string, newStatus: ProgressClaimStatus) =>
-  client.post(`/api/v1/progress-claims/${claimId}/transition/${newStatus}`).then((r) => r.data.data as ProgressClaim);
+  client.post(`/progress-claims/${claimId}/transition/${newStatus}`).then((r) => r.data.data as ProgressClaim);
 
 // Update a single claim line (include/exclude, reviewer_notes)
 export const updateClaimLine = (claimId: string, lineId: string, body: ClaimLineUpdate) =>
-  client.patch(`/api/v1/progress-claims/${claimId}/lines/${lineId}`, body).then((r) => r.data);
+  client.patch(`/progress-claims/${claimId}/lines/${lineId}`, body).then((r) => r.data);
 
 // Delete a line
 export const deleteClaimLine = (claimId: string, lineId: string) =>
-  client.delete(`/api/v1/progress-claims/${claimId}/lines/${lineId}`).then((r) => r.data);
+  client.delete(`/progress-claims/${claimId}/lines/${lineId}`).then((r) => r.data);
 
 // Export PDF
 export const exportClaimPdf = (claimId: string): Promise<Blob> =>
-  client.get(`/api/v1/progress-claims/${claimId}/export/pdf`, { responseType: "blob" }).then((r) => r.data);
+  client.get(`/progress-claims/${claimId}/export/pdf`, { responseType: "blob" }).then((r) => r.data);

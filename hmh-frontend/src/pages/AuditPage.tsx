@@ -265,7 +265,7 @@ export default function AuditPage() {
   const [search, setSearch] = useState("");
 
   useEffect(() => {
-    usersApi.list(1, 200).then(r => setUsers(r.items)).catch(() => {});
+    usersApi.list(1, 100).then(r => setUsers(r.items)).catch(() => {});
   }, []);
 
   const load = useCallback(async () => {
