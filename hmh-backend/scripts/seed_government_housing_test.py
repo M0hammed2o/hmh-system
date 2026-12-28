@@ -2118,15 +2118,9 @@ def validate_seed(db: Session) -> dict[str, Any]:
 
 def harden_test_database(db: Session) -> None:
     """Keep the dedicated TEST database off the Supabase Data API surface."""
-    db.execute(
-        text(
-            """
-            insert into public.alembic_version (version_num)
-            values ('0075')
-            on conflict (version_num) do nothing
-            """
-        )
-    )
+    # alembic_version belongs to Alembic and is deliberately not written here. A
+    # hardcoded stamp added a second row once the head moved on, so the next
+    # `alembic upgrade head` (Render's start command) saw two versions.
     names = list(
         db.execute(
             text("select tablename from pg_tables where schemaname='public' order by tablename")
