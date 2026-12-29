@@ -101,6 +101,10 @@ def seed_documents(db: Session, counts: Counter, b: ModuleType) -> list[dict[str
 
     def add(entity: str, entity_id: Any, kind: str, name: str, when: Any, content: bytes) -> str:
         stored = save_upload(content, f"attachments/demo/{entity}/{name}", private=True)
+        # In a test environment a failed upload silently falls back to local
+        # disk, which a hosted backend can never read back.
+        if os.getenv("SUPABASE_URL") and not stored.startswith("supabase://"):
+            raise RuntimeError("Sample PDF was not stored in Supabase; nothing has been committed.")
         day = when.date() if hasattr(when, "date") else when
         rows.append({
             "id": b.sid("attachment", entity, name), "entity_type": entity, "entity_id": entity_id,

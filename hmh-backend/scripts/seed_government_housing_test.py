@@ -8,8 +8,14 @@ Required environment variables::
 
     APP_ENV=test
     DATABASE_URL=<TEST Supabase Postgres/Supavisor URL>
-    HMH_TEST_SUPABASE_REF=ekipedffcywxlabchznq
+    HMH_TEST_SUPABASE_REF=agihftzrdoamlvmwxjsb
     HMH_TEST_SEED_CONFIRM=government_housing_test_v1
+    HMH_TEST_DEMO_PASSWORD=<private password for every demo account>
+    HMH_TEST_DEMO_PIN=<private 6-digit PIN for site accounts>
+    SUPABASE_URL / SUPABASE_SERVICE_KEY=<same TEST project, for sample PDFs>
+
+The project ref is pinned in TEST_PROJECT_REF: no environment variable can
+point this script at another project.
 
 For local verification only, set HMH_ALLOW_LOCAL_TEST_SEED=true and use a
 loopback DATABASE_URL.  Never put database credentials in this file.
@@ -21,6 +27,7 @@ import argparse
 import json
 import os
 import random
+import re
 import sys
 import uuid
 from collections import Counter, defaultdict
@@ -44,7 +51,10 @@ from government_housing_showcase import seed_showcase  # noqa: E402
 
 
 SEED_BATCH = "government_housing_test_v1"
-DEFAULT_TEST_PROJECT_REF = "ekipedffcywxlabchznq"
+TEST_PROJECT_REF = "agihftzrdoamlvmwxjsb"
+# Published in this repository, so accepted for loopback databases only.
+LOCAL_DEMO_PASSWORD = "HMH-Test-2026!"
+LOCAL_DEMO_PIN = "2468"
 UUID_NAMESPACE = uuid.UUID("71b156de-5fe2-4d77-a24c-fad8ab6d4c6e")
 TODAY = date.today()
 NOW = datetime.now(timezone.utc)
@@ -84,7 +94,7 @@ def assert_test_target(database_url: str) -> None:
     app_env = os.getenv("APP_ENV", "").strip().lower()
     node_env = os.getenv("NODE_ENV", "").strip().lower()
     confirmation = os.getenv("HMH_TEST_SEED_CONFIRM", "")
-    expected_ref = os.getenv("HMH_TEST_SUPABASE_REF", DEFAULT_TEST_PROJECT_REF).strip()
+    expected_ref = os.getenv("HMH_TEST_SUPABASE_REF", TEST_PROJECT_REF).strip()
 
     if app_env not in {"test", "testing"}:
         raise SystemExit("REFUSED: APP_ENV must be exactly 'test' or 'testing'.")
@@ -95,19 +105,35 @@ def assert_test_target(database_url: str) -> None:
     if not expected_ref or len(expected_ref) < 12:
         raise SystemExit("REFUSED: HMH_TEST_SUPABASE_REF is missing or invalid.")
 
+    if expected_ref != TEST_PROJECT_REF:
+        raise SystemExit("REFUSED: HMH_TEST_SUPABASE_REF is not the pinned TEST project.")
+
     url = make_url(database_url)
     host = (url.host or "").lower()
     username = (url.username or "").lower()
     local_allowed = os.getenv("HMH_ALLOW_LOCAL_TEST_SEED", "").lower() == "true"
-    is_loopback = host in {"localhost", "127.0.0.1", "::1"}
-    is_named_test = expected_ref.lower() in host or expected_ref.lower() in username
+    if host in {"localhost", "127.0.0.1", "::1"}:
+        if not local_allowed:
+            raise SystemExit("REFUSED: loopback seeding requires HMH_ALLOW_LOCAL_TEST_SEED=true.")
+        return
 
-    if is_loopback and not local_allowed:
-        raise SystemExit("REFUSED: loopback seeding requires HMH_ALLOW_LOCAL_TEST_SEED=true.")
-    if not is_named_test and not (is_loopback and local_allowed):
+    # Exact identity, not a substring: the pooler carries the ref in the user
+    # name, a direct connection carries it in the host name.
+    is_pooler = host.endswith(".pooler.supabase.com") and username == f"postgres.{TEST_PROJECT_REF}"
+    is_direct = host == f"db.{TEST_PROJECT_REF}.supabase.co"
+    if not (is_pooler or is_direct):
         raise SystemExit(
             "REFUSED: DATABASE_URL does not identify the configured TEST Supabase project."
         )
+    if len(os.getenv("HMH_TEST_DEMO_PASSWORD", "")) < 12:
+        raise SystemExit("REFUSED: hosted seeding needs HMH_TEST_DEMO_PASSWORD (12+ characters).")
+    if not re.fullmatch(r"\d{6}", os.getenv("HMH_TEST_DEMO_PIN", "")):
+        raise SystemExit("REFUSED: hosted seeding needs HMH_TEST_DEMO_PIN (6 digits).")
+    if os.getenv("HMH_TEST_SEED_DOCUMENTS", "true").lower() != "false":
+        if os.getenv("SUPABASE_URL", "").rstrip("/") != f"https://{TEST_PROJECT_REF}.supabase.co":
+            raise SystemExit("REFUSED: SUPABASE_URL is not the TEST project's storage.")
+        if not os.getenv("SUPABASE_SERVICE_KEY"):
+            raise SystemExit("REFUSED: SUPABASE_SERVICE_KEY is required to store sample PDFs.")
 
 
 def clear_business_data(db: Session) -> None:
@@ -380,8 +406,8 @@ STAFF = [
 
 
 def seed_foundations(db: Session, counts: Counter) -> dict[str, Any]:
-    password_hash = hash_password("HMH-Test-2026!")
-    pin_hash = hash_password("2468")
+    password_hash = hash_password(os.getenv("HMH_TEST_DEMO_PASSWORD") or LOCAL_DEMO_PASSWORD)
+    pin_hash = hash_password(os.getenv("HMH_TEST_DEMO_PIN") or LOCAL_DEMO_PIN)
     owner_id = sid("user", STAFF[0][1])
     user_rows = []
     for idx, (name, email, role, title) in enumerate(STAFF):
