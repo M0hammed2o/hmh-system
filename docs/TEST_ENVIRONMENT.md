@@ -1,34 +1,36 @@
 # HMH TEST Environment Runbook
 
-This environment uses the production source tree with completely separate
-runtime services and data stores:
+**This is the permanent customer-demonstration environment. Reuse it: refresh
+its data before a demonstration instead of deleting and recreating it.**
+
+It runs the production source tree on separate services and data stores:
 
 ```
 test.hmhgroup.co.za
-  -> hmh-test-frontend (Render static service)
-  -> hmh-test-backend (Render Python service)
-  -> Supabase project ekipedffcywxlabchznq (TEST only)
+  -> Vercel frontend (deploys automatically from main)
+  -> hmh-test-backend.onrender.com (Render, srv-dcpnocfb9u1s7385n66g, manual deploy)
+  -> Supabase project hmh-test, ref agihftzrdoamlvmwxjsb (TEST only)
 ```
 
-The production frontend, backend and database are not used by this chain.
-The TEST frontend shows a persistent `TEST ENVIRONMENT` badge. The TEST
-backend has SMTP, IMAP, WhatsApp, OCR/AI calls and cron endpoints disabled.
+The production backend and database are not part of this chain. The frontend
+shows a persistent `TEST ENVIRONMENT` badge.
 
-## Deploy
+## Configuration
 
-1. In Render, create a Blueprint from `render.test.yaml`.
-2. On `hmh-test-backend`, set these secret values in the Render dashboard:
-   - `DATABASE_URL`: the TEST project's Supavisor **session-mode** URL on port
-     5432. Render is IPv4-only; do not use the direct IPv6 database hostname.
-   - `SECRET_KEY`: a new random 64+ character TEST-only value.
-   - `SUPABASE_SERVICE_KEY`: the TEST project's secret/service key.
-3. Deploy the backend and confirm `GET /health` reports `status=ok` and
-   `env=test`, then confirm `GET /health/db` reports `db=connected` (the two
-   are separate on purpose — `/health` is a pure liveness check with no DB
-   call, so it can't be taken down by DB load; `/health/db` is the readiness
-   check).
-4. Deploy the frontend. Map `test.hmhgroup.co.za` to the TEST frontend in
-   Render and at the DNS provider, then wait for managed TLS to become active.
+The backend was created by hand in Render on 2026-12-29, not from
+`render.test.yaml`; that file records the intended variable values.
+
+1. Secrets are set only in the Render dashboard:
+   - `DATABASE_URL`: the TEST project's **session-mode** pooler URL on port
+     5432. Render is IPv4-only; do not use the direct IPv6 hostname.
+   - `SECRET_KEY`: a random 64+ character TEST-only value.
+   - `SUPABASE_SERVICE_KEY`: the TEST project's legacy `service_role` key. The
+     storage client sends it as a bearer token.
+2. Storage needs `hmh-uploads` (public) and `hmh-evidence-private` (private).
+3. `/health`, `/health/db` and `/health/ready` should all return 200, with
+   `env=test` and `migration_in_sync=true`.
+4. Email, IMAP and WhatsApp stay disabled: `SMTP_ENABLED=false`,
+   `EMAIL_MOCK_MODE=true`, `IMAP_ENABLED=false`, `WHATSAPP_ENABLED=false`.
 5. Never add **production** email, WhatsApp, Google, Anthropic or webhook
    secrets to either TEST service.
 
@@ -39,18 +41,26 @@ backend has SMTP, IMAP, WhatsApp, OCR/AI calls and cron endpoints disabled.
    independently — never the production key. Everything else on this list
    stands. See `docs/AI_DOCUMENT_IMPORT_PILOT.md`.
 
-## Recreate the TEST data
+## Refresh the TEST data
 
-Run from `hmh-backend` with the TEST database URL in the process environment:
+Dates are relative to the day the seeder runs, so refresh shortly before a
+demonstration. **This erases everything entered in the TEST environment.**
+
+Run from `hmh-backend`. Load the secret values from a private file outside the
+repository; never type them into a shared terminal or a chat:
 
 ```powershell
 $env:APP_ENV = "test"
 $env:NODE_ENV = "test"
-$env:HMH_TEST_SUPABASE_REF = "ekipedffcywxlabchznq"
+$env:HMH_TEST_SUPABASE_REF = "agihftzrdoamlvmwxjsb"
 $env:HMH_TEST_SEED_CONFIRM = "government_housing_test_v1"
-$env:DATABASE_URL = "<TEST Supavisor session-mode URL>"
+# Also required: DATABASE_URL, SUPABASE_URL, SUPABASE_SERVICE_KEY, SECRET_KEY,
+# HMH_TEST_DEMO_PASSWORD (12+ characters), HMH_TEST_DEMO_PIN (6 digits)
 python scripts/seed_government_housing_test.py
 ```
+
+The TEST project ref is pinned in the script. No environment variable can point
+it at another project (`tests/test_demo_seed_target.py`).
 
 The seeder terminates unless every guard passes. Once guarded, it truncates
 only application tables in that dedicated TEST database, recreates the full
@@ -58,9 +68,13 @@ synthetic portfolio, validates financial and fuel integrity, enables RLS on
 all public tables, revokes Data API table privileges from `anon` and
 `authenticated`, and ensures the required storage buckets exist.
 
+The seeder also stores sample PDFs in the TEST project's private bucket. Set
+`HMH_TEST_SEED_DOCUMENTS=false` to skip them.
+
 ## TEST accounts
 
-All seeded accounts use password `HMH-Test-2026!`. Primary presentation users:
+All seeded accounts share one password, supplied at seeding time and kept by the
+owner outside this repository, which is public. Primary presentation users:
 
 | Role | Email |
 |---|---|
@@ -71,13 +85,44 @@ All seeded accounts use password `HMH-Test-2026!`. Primary presentation users:
 | Site Manager (KZN) | `site.kzn.test@ubuntu-housing.invalid` |
 | Site Clerk (KZN) | `clerk.kzn.test@ubuntu-housing.invalid` |
 
-Site users also have TEST PIN `2468`.
+Site users also have a PIN, supplied and kept the same way.
 
-## Shutdown after the presentation
+## Customer demonstration checklist
 
-Safely suspend or delete only `hmh-test-frontend` and `hmh-test-backend` in
-Render and remove the `test.hmhgroup.co.za` custom-domain mapping. The TEST
-Supabase project can be paused to retain the populated environment, or deleted
-if the seed script and migrations are retained. Never remove or edit the live
-`hmh-backend-uhzu` service or `app.hmhgroup.co.za` mapping.
+The day before:
 
+- [ ] Refresh the TEST data (above), so dates run up to today.
+- [ ] `/health/ready` returns 200 with migration in sync.
+- [ ] Log in once with each account you will use, and open one PDF.
+- [ ] Rehearse the live workflow below, then refresh the data again.
+
+Fifteen minutes before:
+
+- [ ] Open the site to wake the backend if it is on a free Render instance.
+- [ ] Log in to each account in its own browser profile. Sign-ins are limited
+      per office connection (`AUTH_RATE_LIMIT_PER_MINUTE`, default 10, and each
+      sign-in uses two), so about five people can sign in per minute.
+
+Screen order: Dashboard, Projects, Procurement, Deliveries, Main Warehouse,
+Payments, Documents, Workshop, Procurement Analytics.
+
+Live workflow: the site manager raises a material request, three office users
+approve it, the procurement lead gives final approval and raises the order, the
+site clerk receives the delivery, and finance captures the invoice and payment.
+
+Known limits, avoid or explain:
+
+- BOQ Material and Service cards show one unit's cost, not the project's.
+- The lower table in Money Position repeats per unit with zero commitments.
+- Bypass Orders and Gmail Inbox show notices, because AI reading and email are
+  switched off here.
+- The Audit page is for the Executive login; Admin is refused by design.
+- Emails are recorded as sent but never leave the system.
+
+## Between demonstrations
+
+Keep the services. Suspend `hmh-test-backend` in Render if cost matters, and
+resume it before the next demonstration. A Supabase project on the Free plan
+pauses after about a week of low activity and must be restored from its
+dashboard. Never remove or edit the live `hmh-backend-uhzu` service or the
+`app.hmhgroup.co.za` mapping.

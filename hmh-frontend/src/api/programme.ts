@@ -54,19 +54,19 @@ export interface ProgrammeActivityCreate {
 }
 
 export const listActivities = (projectId: string, params?: { site_id?: string; status?: string }) =>
-  client.get(`/api/v1/projects/${projectId}/programme`, { params }).then((r) => r.data.data as ProgrammeActivity[]);
+  client.get(`/projects/${projectId}/programme`, { params }).then((r) => r.data.data as ProgrammeActivity[]);
 
 export const getActivity = (activityId: string) =>
-  client.get(`/api/v1/programme/${activityId}`).then((r) => r.data.data as ProgrammeActivity);
+  client.get(`/programme/${activityId}`).then((r) => r.data.data as ProgrammeActivity);
 
 export const createActivity = (projectId: string, body: ProgrammeActivityCreate) =>
-  client.post(`/api/v1/projects/${projectId}/programme`, body).then((r) => r.data.data as ProgrammeActivity);
+  client.post(`/projects/${projectId}/programme`, body).then((r) => r.data.data as ProgrammeActivity);
 
 export const updateActivity = (activityId: string, body: Partial<ProgrammeActivityCreate> & { progress_pct?: number; status?: string; actual_start_date?: string; actual_finish_date?: string }) =>
-  client.patch(`/api/v1/programme/${activityId}`, body).then((r) => r.data.data as ProgrammeActivity);
+  client.patch(`/programme/${activityId}`, body).then((r) => r.data.data as ProgrammeActivity);
 
 export const deleteActivity = (activityId: string) =>
-  client.delete(`/api/v1/programme/${activityId}`).then((r) => r.data);
+  client.delete(`/programme/${activityId}`).then((r) => r.data);
 
 export const setBaseline = (activityId: string) =>
-  client.post(`/api/v1/programme/${activityId}/baseline`, { confirm: true }).then((r) => r.data.data as ProgrammeActivity);
+  client.post(`/programme/${activityId}/baseline`, { confirm: true }).then((r) => r.data.data as ProgrammeActivity);
