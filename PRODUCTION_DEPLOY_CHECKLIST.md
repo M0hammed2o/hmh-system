@@ -53,7 +53,7 @@
 | Variable | Value | Notes |
 |----------|-------|-------|
 | `SUPABASE_URL` | `https://xyz.supabase.co` | If using Supabase for file storage |
-| `SUPABASE_SERVICE_KEY` | service_role key | Never use the anon key |
+| `SUPABASE_SERVICE_KEY` | `sb_secret_...` key, or legacy service_role key | Never use the anon or publishable key |
 
 ### Optional — Tuning
 | Variable | Default | Notes |

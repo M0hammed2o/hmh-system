@@ -21,7 +21,7 @@ def hosted(monkeypatch):
         "APP_ENV": "test", "NODE_ENV": "test",
         "HMH_TEST_SEED_CONFIRM": seeder.SEED_BATCH, "HMH_TEST_SUPABASE_REF": REF,
         "HMH_TEST_DEMO_PASSWORD": "x" * 16, "HMH_TEST_DEMO_PIN": "0" * 6,
-        "SUPABASE_URL": f"https://{REF}.supabase.co", "SUPABASE_SERVICE_KEY": "x",
+        "SUPABASE_URL": f"https://{REF}.supabase.co", "SUPABASE_SERVICE_KEY": "sb_secret_x",
     }.items():
         monkeypatch.setenv(key, value)
     for key in ("HMH_ALLOW_LOCAL_TEST_SEED", "HMH_TEST_SEED_DOCUMENTS"):
@@ -55,12 +55,24 @@ def test_the_environment_cannot_repoint_the_seeder(hosted):
 @pytest.mark.parametrize("key,value", [
     ("APP_ENV", "production"), ("NODE_ENV", "production"), ("HMH_TEST_SEED_CONFIRM", ""),
     ("HMH_TEST_DEMO_PASSWORD", ""), ("HMH_TEST_DEMO_PIN", "2468"),
-    ("SUPABASE_URL", f"https://{OTHER}.supabase.co"), ("SUPABASE_SERVICE_KEY", ""),
+    ("SUPABASE_URL", f"https://{OTHER}.supabase.co"), ("SUPABASE_SERVICE_KEY", ""), ("SUPABASE_SERVICE_KEY", "sb_publishable_x"),
 ])
 def test_each_guard_refuses_on_its_own(hosted, key, value):
     hosted.setenv(key, value)
     with pytest.raises(SystemExit, match="REFUSED"):
         seeder.assert_test_target(GOOD)
+
+
+def test_a_legacy_service_key_is_still_accepted(hosted):
+    hosted.setenv("SUPABASE_SERVICE_KEY", "eyJ.x.x")
+    seeder.assert_test_target(GOOD)
+
+
+def test_unusable_storage_stops_the_seeder_before_the_database(hosted):
+    hosted.setattr("app.core.storage.verify_private_storage", lambda: {"ok": False, "error": "HTTP 401"})
+    hosted.setattr(seeder, "create_engine", lambda *a, **k: pytest.fail("database was opened"))
+    with pytest.raises(SystemExit, match="storage is not usable"):
+        seeder.seed(GOOD)
 
 
 def test_loopback_needs_explicit_permission(hosted):

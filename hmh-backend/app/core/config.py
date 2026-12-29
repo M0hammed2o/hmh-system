@@ -64,7 +64,7 @@ class Settings(BaseSettings):
     # Supabase Storage (required outside development/test — see validate_production_storage below)
     # If set, uploaded files are stored in Supabase Storage instead of the local disk.
     SUPABASE_URL:         str = ""   # e.g. https://xyz.supabase.co
-    SUPABASE_SERVICE_KEY: str = ""   # service_role key (never ANON key for uploads)
+    SUPABASE_SERVICE_KEY: str = ""   # sb_secret_... or legacy service_role key (never anon/publishable)
     # Legacy public bucket "hmh-uploads" (create with public: true) is used for uploads
     # that predate the 2026-08-03 evidence-privacy hardening (delivery notes/signatures,
     # stock usage evidence, milestone stage photos, generated MR/PO PDFs).

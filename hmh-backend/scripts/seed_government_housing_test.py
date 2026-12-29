@@ -132,8 +132,11 @@ def assert_test_target(database_url: str) -> None:
     if os.getenv("HMH_TEST_SEED_DOCUMENTS", "true").lower() != "false":
         if os.getenv("SUPABASE_URL", "").rstrip("/") != f"https://{TEST_PROJECT_REF}.supabase.co":
             raise SystemExit("REFUSED: SUPABASE_URL is not the TEST project's storage.")
-        if not os.getenv("SUPABASE_SERVICE_KEY"):
-            raise SystemExit("REFUSED: SUPABASE_SERVICE_KEY is required to store sample PDFs.")
+        if not os.getenv("SUPABASE_SERVICE_KEY", "").startswith(("sb_secret_", "eyJ")):
+            raise SystemExit(
+                "REFUSED: SUPABASE_SERVICE_KEY must be a secret key (sb_secret_...) or a "
+                "legacy service_role key; it is required to store sample PDFs."
+            )
 
 
 def clear_business_data(db: Session) -> None:
@@ -2316,6 +2319,14 @@ def harden_test_database(db: Session) -> None:
 
 def seed(database_url: str) -> dict[str, Any]:
     assert_test_target(database_url)
+    if os.getenv("SUPABASE_URL") and os.getenv("HMH_TEST_SEED_DOCUMENTS", "true").lower() != "false":
+        # Before anything is cleared: a refused key would otherwise surface
+        # only after minutes of work.
+        from app.core.storage import verify_private_storage
+
+        storage = verify_private_storage()
+        if not storage["ok"]:
+            raise SystemExit(f"REFUSED: TEST storage is not usable: {storage['error']}")
     engine = create_engine(database_url, poolclass=NullPool, pool_pre_ping=True)
     inspector = inspect(engine)
     if "projects" not in inspector.get_table_names(schema="public"):

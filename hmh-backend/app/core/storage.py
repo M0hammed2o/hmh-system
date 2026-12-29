@@ -45,6 +45,20 @@ def _supabase_enabled() -> bool:
     return bool(settings.SUPABASE_URL and settings.SUPABASE_SERVICE_KEY)
 
 
+def _auth_headers() -> dict[str, str]:
+    """
+    The credential header Supabase expects for the configured key.
+
+    Legacy `service_role` keys are JWTs and travel as a bearer token. The newer
+    `sb_secret_...` keys are opaque and belong in `apikey` only: sent as a
+    bearer token they are parsed as a JWT and rejected.
+    """
+    key = settings.SUPABASE_SERVICE_KEY.strip()
+    if key.startswith("sb_"):
+        return {"apikey": key}
+    return {"Authorization": f"Bearer {key}"}
+
+
 def _private_bucket() -> str:
     return settings.SUPABASE_PRIVATE_BUCKET
 
@@ -74,7 +88,7 @@ def verify_supabase_connection() -> dict:
         url = f"{settings.SUPABASE_URL}/storage/v1/bucket/{_BUCKET}"
         resp = httpx.get(
             url,
-            headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}"},
+            headers=_auth_headers(),
             timeout=10,
         )
         if resp.status_code in (200, 206):
@@ -102,7 +116,7 @@ def verify_private_storage() -> dict:
         url = f"{settings.SUPABASE_URL}/storage/v1/bucket/{bucket}"
         resp = httpx.get(
             url,
-            headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}"},
+            headers=_auth_headers(),
             timeout=10,
         )
         if resp.status_code == 404:
@@ -207,7 +221,7 @@ def delete_upload(stored_path: str) -> bool:
         relative = stored_path[len("supabase://"):]
         url = f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/{_private_bucket()}/{relative}"
         try:
-            response = httpx.delete(url, headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}"}, timeout=15)
+            response = httpx.delete(url, headers=_auth_headers(), timeout=15)
             if response.status_code in (200, 204, 404):
                 return True
             logger.error("Supabase private object delete returned %s for %s", response.status_code, relative)
@@ -219,7 +233,7 @@ def delete_upload(stored_path: str) -> bool:
         relative = stored_path[len(public_prefix):]
         url = f"{settings.SUPABASE_URL.rstrip('/')}/storage/v1/object/{_BUCKET}/{relative}"
         try:
-            response = httpx.delete(url, headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}"}, timeout=15)
+            response = httpx.delete(url, headers=_auth_headers(), timeout=15)
             if response.status_code in (200, 204, 404):
                 return True
             logger.error("Supabase staged upload delete returned %s for %s", response.status_code, relative)
@@ -248,7 +262,7 @@ def create_signed_url(stored_path: str, expires_in: Optional[int] = None) -> str
         resp = httpx.post(
             url,
             json={"expiresIn": ttl},
-            headers={"Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}"},
+            headers=_auth_headers(),
             timeout=10,
         )
         resp.raise_for_status()
@@ -311,7 +325,7 @@ def _save_to_supabase(content: bytes, relative_path: str, private: bool = False)
     bucket = _private_bucket() if private else _BUCKET
     url = f"{settings.SUPABASE_URL}/storage/v1/object/{bucket}/{relative_path}"
     headers = {
-        "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
+        **_auth_headers(),
         "Content-Type": _mime_from_path(relative_path),
         "x-upsert": "true",  # overwrite if exists
     }

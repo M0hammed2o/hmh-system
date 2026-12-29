@@ -24,8 +24,11 @@ The backend was created by hand in Render on 2026-12-29, not from
    - `DATABASE_URL`: the TEST project's **session-mode** pooler URL on port
      5432. Render is IPv4-only; do not use the direct IPv6 hostname.
    - `SECRET_KEY`: a random 64+ character TEST-only value.
-   - `SUPABASE_SERVICE_KEY`: the TEST project's legacy `service_role` key. The
-     storage client sends it as a bearer token.
+   - `SUPABASE_SERVICE_KEY`: a TEST project secret key (`sb_secret_...`). A
+     legacy `service_role` key also works, but Supabase is retiring those.
+     After changing it, run `python scripts/verify_supabase_storage.py`: with a
+     refused key a TEST backend saves uploads to temporary disk without
+     reporting an error to the user.
 2. Storage needs `hmh-uploads` (public) and `hmh-evidence-private` (private).
 3. `/health`, `/health/db` and `/health/ready` should all return 200, with
    `env=test` and `migration_in_sync=true`.
